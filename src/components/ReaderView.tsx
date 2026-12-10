@@ -1,0 +1,1656 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Bookmark,
+  ChevronLeft,
+  ChevronRight,
+  Crop,
+  ExternalLink,
+  Headphones,
+  List,
+  Loader2,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  Sun,
+  X
+} from 'lucide-react';
+import { generateDocumentSummary } from '../core/aiClient';
+import { usePapyrusStore } from '../core/store';
+import {
+  FONT_MAP,
+  LINE_HEIGHT_MAP,
+  MARGIN_MAP,
+  PDF_FILTERS,
+  READING_THEMES
+} from '../core/themes';
+import type {
+  FontFamilyId,
+  HighlightColor,
+  LineHeightId,
+  MarginId,
+  PapyrusDocument,
+  PdfFilterId,
+  ReadingThemeId,
+  TextParagraph
+} from '../core/types';
+import { speechEngine } from '../platform/speech';
+import { AiChatSheet } from './AiChatSheet';
+import { AudioMiniPlayer } from './AudioMiniPlayer';
+import { PdfCanvasView } from './PdfCanvasView';
+import { PLATFORM_META, PlatformGlyph } from './PlatformLogo';
+
+interface ReaderViewProps {
+  doc: PapyrusDocument;
+}
+
+type ReaderSheet = null | 'appearance' | 'toc' | 'search' | 'ai-chat' | 'note';
+
+export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
+  const {
+    settings,
+    highlights,
+    bookmarks,
+    goToLibrary,
+    setLibraryTab,
+    updateProgress,
+    saveSummary,
+    upsertHighlight,
+    deleteHighlight,
+    toggleBookmark,
+    deleteBookmark,
+    updateSettings,
+    showToast
+  } = usePapyrusStore();
+
+  const isPdf = doc.kind === 'pdf';
+  const isArticle = doc.kind === 'article';
+  const theme = READING_THEMES[settings.theme];
+  const pdfPalette = PDF_FILTERS[settings.pdfFilter];
+  const chromeTheme = isPdf
+    ? {
+        ...theme,
+        text: pdfPalette.text,
+        muted: pdfPalette.muted,
+        border: pdfPalette.border,
+        accent: pdfPalette.accent,
+        glassClass: pdfPalette.glassClass,
+        surface: pdfPalette.surface,
+        dark: pdfPalette.dark
+      }
+    : theme;
+
+  const [chromeVisible, setChromeVisible] = useState(true);
+  const [activeSheet, setActiveSheet] = useState<ReaderSheet>(null);
+  const [tocTab, setTocTab] = useState<'contents' | 'bookmarks' | 'notes'>('contents');
+  const [articleTab, setArticleTab] = useState<'article' | 'comments'>('article');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedPara, setSelectedPara] = useState<{
+    chapterIdx: number;
+    paraId: string;
+    text: string;
+  } | null>(null);
+  const [noteDraft, setNoteDraft] = useState('');
+  const [aiInitialPrompt, setAiInitialPrompt] = useState<string | undefined>(undefined);
+  const [summarizing, setSummarizing] = useState(false);
+  const [summaryOpen, setSummaryOpen] = useState(Boolean(doc.summary));
+  const [jumpReturn, setJumpReturn] = useState<{
+    chapterIdx: number;
+    pageIdx: number;
+    label: string;
+  } | null>(null);
+
+  // Audio state
+  const [audioOpen, setAudioOpen] = useState(false);
+  const [audioPlaying, setAudioPlaying] = useState(false);
+  const [speakingIdx, setSpeakingIdx] = useState(0);
+
+  const chapter = doc.chapters[doc.currentChapter] || doc.chapters[0];
+
+  // Dynamic reflow pagination for EPUBs & Articles in paged mode
+  const parasPerPage = useMemo(() => {
+    if (settings.fontSize >= 20 || settings.lineHeight === 'relaxed') return 3;
+    if (settings.fontSize <= 15 && settings.lineHeight === 'compact') return 6;
+    return 4;
+  }, [settings.fontSize, settings.lineHeight]);
+
+  const chapterPages = useMemo(() => {
+    if (!chapter) return [[]];
+    const pages: TextParagraph[][] = [];
+    for (let i = 0; i < chapter.paragraphs.length; i += parasPerPage) {
+      pages.push(chapter.paragraphs.slice(i, i + parasPerPage));
+    }
+    return pages.length > 0 ? pages : [[]];
+  }, [chapter, parasPerPage]);
+
+  const safeChapterPage = Math.max(0, Math.min(chapterPages.length - 1, doc.currentPage));
+
+  // Flat list of speakable texts for Audio Read-Aloud
+  const speakableParagraphs = useMemo(() => {
+    if (isPdf) {
+      const pageCh = doc.chapters[doc.currentPage] || doc.chapters[0];
+      return (pageCh?.paragraphs || []).map((p) => p.text).filter(Boolean);
+    }
+    return (chapter?.paragraphs || []).map((p) => p.text).filter(Boolean);
+  }, [doc, chapter, isPdf]);
+
+  // Stop speech when leaving reader
+  useEffect(() => {
+    return () => {
+      speechEngine.stop();
+    };
+  }, [doc.id]);
+
+  // Keyboard arrows for desktop testing
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (activeSheet) {
+        if (e.key === 'Escape') setActiveSheet(null);
+        return;
+      }
+      if (e.key === 'ArrowRight') handleTurnPage(1);
+      if (e.key === 'ArrowLeft') handleTurnPage(-1);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  const docBookmarks = bookmarks.filter((b) => b.docId === doc.id);
+  const docHighlights = highlights.filter((h) => h.docId === doc.id);
+
+  const isBookmarked = docBookmarks.some((b) =>
+    isPdf
+      ? b.pageIdx === doc.currentPage
+      : b.chapterIdx === doc.currentChapter && b.pageIdx === safeChapterPage
+  );
+
+  const saveReturnPoint = () => {
+    if (jumpReturn) return;
+    setJumpReturn({
+      chapterIdx: doc.currentChapter,
+      pageIdx: isPdf ? doc.currentPage : safeChapterPage,
+      label: isPdf ? `Page ${doc.currentPage + 1}` : `${chapter?.number || 'Ch. 1'}, P.${safeChapterPage + 1}`
+    });
+  };
+
+  const handleTurnPage = (delta: number) => {
+    setSelectedPara(null);
+    if (isPdf) {
+      const next = Math.max(0, Math.min(doc.totalPages - 1, doc.currentPage + delta));
+      if (next !== doc.currentPage) {
+        updateProgress(doc.id, 0, next, doc.totalPages);
+      }
+      return;
+    }
+
+    if (settings.readMode === 'scroll') {
+      const nextCh = Math.max(0, Math.min(doc.chapters.length - 1, doc.currentChapter + delta));
+      if (nextCh !== doc.currentChapter) {
+        updateProgress(doc.id, nextCh, 0, 1);
+      }
+      return;
+    }
+
+    if (delta > 0) {
+      if (safeChapterPage < chapterPages.length - 1) {
+        updateProgress(doc.id, doc.currentChapter, safeChapterPage + 1, chapterPages.length);
+      } else if (doc.currentChapter < doc.chapters.length - 1) {
+        updateProgress(doc.id, doc.currentChapter + 1, 0, 1);
+        showToast(doc.chapters[doc.currentChapter + 1].number);
+      }
+    } else {
+      if (safeChapterPage > 0) {
+        updateProgress(doc.id, doc.currentChapter, safeChapterPage - 1, chapterPages.length);
+      } else if (doc.currentChapter > 0) {
+        updateProgress(doc.id, doc.currentChapter - 1, 0, 1);
+      }
+    }
+  };
+
+  const handleToggleBookmark = async () => {
+    const label = isPdf
+      ? `Page ${doc.currentPage + 1}`
+      : `${chapter?.number || 'Section'} · P.${safeChapterPage + 1}`;
+    const snippet = isPdf
+      ? (doc.chapters[doc.currentPage]?.paragraphs[0]?.text || doc.title).slice(0, 90)
+      : (chapterPages[safeChapterPage]?.[0]?.text || chapter?.title || doc.title).slice(0, 90);
+    const added = await toggleBookmark(
+      doc.id,
+      isPdf ? 0 : doc.currentChapter,
+      isPdf ? doc.currentPage : safeChapterPage,
+      label,
+      snippet
+    );
+    showToast(added ? `Bookmarked · ${label}` : 'Bookmark removed');
+  };
+
+  const handleSummarize = async () => {
+    if (doc.summary) {
+      setSummaryOpen((v) => !v);
+      return;
+    }
+    if (summarizing) return;
+    setSummarizing(true);
+    try {
+      const summary = await generateDocumentSummary(doc, settings.ai);
+      await saveSummary(doc.id, summary);
+      setSummaryOpen(true);
+      showToast('Summary cached offline');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Add an AI API key in Settings first');
+      setActiveSheet('ai-chat');
+    } finally {
+      setSummarizing(false);
+    }
+  };
+
+  const handleToggleAudio = () => {
+    if (audioOpen) {
+      speechEngine.stop();
+      setAudioOpen(false);
+      setAudioPlaying(false);
+      return;
+    }
+    if (speakableParagraphs.length === 0) {
+      showToast('No readable text found on this page');
+      return;
+    }
+    setAudioOpen(true);
+    speechEngine.start(
+      speakableParagraphs,
+      0,
+      settings.speechRate,
+      settings.preferredVoiceURI,
+      {
+        onParagraphChange: (idx) => {
+          setSpeakingIdx(idx);
+          const el = document.getElementById(`para-idx-${idx}`);
+          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        },
+        onStateChange: (playing) => setAudioPlaying(playing),
+        onFinish: () => {
+          setAudioPlaying(false);
+          showToast('Finished reading section aloud');
+        }
+      }
+    );
+  };
+
+  const handleApplyHighlight = async (color: HighlightColor) => {
+    if (!selectedPara) return;
+    await upsertHighlight(
+      doc.id,
+      selectedPara.chapterIdx,
+      safeChapterPage,
+      selectedPara.paraId,
+      selectedPara.text,
+      color
+    );
+    setSelectedPara(null);
+    showToast('Highlight saved');
+  };
+
+  const handleSaveNote = async () => {
+    if (!selectedPara) return;
+    const existing = docHighlights.find((h) => h.paraId === selectedPara.paraId);
+    await upsertHighlight(
+      doc.id,
+      selectedPara.chapterIdx,
+      safeChapterPage,
+      selectedPara.paraId,
+      selectedPara.text,
+      existing?.color || 'yellow',
+      noteDraft.trim()
+    );
+    setActiveSheet(null);
+    setSelectedPara(null);
+    showToast('Note saved to Notebook');
+  };
+
+  // Search results across all chapters/pages
+  const searchMatches = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (q.length < 2) return [];
+    const results: { chapterIdx: number; pageIdx: number; label: string; paraId: string; text: string }[] = [];
+    doc.chapters.forEach((ch, cIdx) => {
+      ch.paragraphs.forEach((p) => {
+        if (p.text.toLowerCase().includes(q)) {
+          results.push({
+            chapterIdx: isPdf ? 0 : cIdx,
+            pageIdx: isPdf ? cIdx : 0,
+            label: isPdf ? `Page ${cIdx + 1}` : `${ch.number} · ${ch.title}`,
+            paraId: p.id,
+            text: p.text
+          });
+        }
+      });
+    });
+    return results.slice(0, 50);
+  }, [doc, searchQuery, isPdf]);
+
+  const activeVoiceLabel = useMemo(() => {
+    const all = speechEngine.getAvailableVoices();
+    const match = all.find((v) => v.voiceURI === settings.preferredVoiceURI) || all[0];
+    return match ? match.name : 'iOS Native Voice';
+  }, [settings.preferredVoiceURI, audioOpen]);
+
+  const dimOpacity = (100 - settings.brightness) / 145;
+  const meta = PLATFORM_META[doc.platform];
+  const fontCls = FONT_MAP[settings.fontFamily].className;
+  const padX = MARGIN_MAP[settings.margins];
+  const lineH = LINE_HEIGHT_MAP[settings.lineHeight];
+
+  const renderParagraphBlock = (p: TextParagraph, idx: number, chIdx: number) => {
+    const hl = docHighlights.find((h) => h.paraId === p.id);
+    const isSelected = selectedPara?.paraId === p.id;
+    const isSpeaking = audioOpen && audioPlaying && speakingIdx === idx;
+
+    if (p.imageUrl) {
+      return (
+        <figure key={p.id} className="my-5">
+          <img
+            src={p.imageUrl}
+            alt={p.imageCaption || ''}
+            className="w-full rounded-xl object-contain max-h-[420px] mx-auto"
+            loading="lazy"
+          />
+          {p.imageCaption && (
+            <figcaption className="text-xs text-center mt-1.5 font-ios-sans" style={{ color: theme.muted }}>
+              {p.imageCaption}
+            </figcaption>
+          )}
+        </figure>
+      );
+    }
+
+    return (
+      <div key={p.id} id={`para-idx-${idx}`} className="relative mb-4">
+        <p
+          onClick={(e) => {
+            e.stopPropagation();
+            if (isSelected) setSelectedPara(null);
+            else setSelectedPara({ chapterIdx: chIdx, paraId: p.id, text: p.text });
+          }}
+          className={`cursor-pointer transition rounded-md ${isSpeaking ? 'audio-speaking-block' : ''} ${
+            p.isHeading ? 'font-bold mt-6 mb-2' : ''
+          } ${p.isQuote ? 'pl-3.5 italic opacity-90' : ''}`}
+          style={{
+            fontSize: p.isHeading ? Math.round(settings.fontSize * 1.24) : settings.fontSize,
+            lineHeight: lineH,
+            color: theme.text,
+            borderLeft: p.isQuote ? `3px solid ${theme.accent}` : undefined,
+            outline: isSelected ? `2px solid ${theme.accent}` : undefined,
+            outlineOffset: isSelected ? 3 : undefined
+          }}
+        >
+          <span className={hl ? `hl-${hl.color}` : ''}>{p.text}</span>
+          {hl?.note && (
+            <span
+              className="inline-flex items-center align-middle ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-ios-sans font-semibold"
+              style={{ background: theme.accent, color: '#fff' }}
+            >
+              Note
+            </span>
+          )}
+        </p>
+
+        {/* Floating iOS Selection Callout */}
+        {isSelected && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="anim-pop absolute -top-[50px] left-1/2 -translate-x-1/2 z-40 rounded-2xl px-2.5 py-1.5 flex items-center gap-2 shadow-xl whitespace-nowrap font-ios-sans"
+            style={{ background: '#1C1C1E', color: '#fff', border: '1px solid rgba(255,255,255,0.14)' }}
+          >
+            {(['yellow', 'green', 'blue', 'pink'] as HighlightColor[]).map((c) => {
+              const hex = { yellow: '#FFD60A', green: '#34C759', blue: '#0A84FF', pink: '#FF375F' }[c];
+              return (
+                <button
+                  key={c}
+                  type="button"
+                  onClick={() => handleApplyHighlight(c)}
+                  className="w-5 h-5 rounded-full cursor-pointer transition hover:scale-110"
+                  style={{
+                    background: hex,
+                    boxShadow: hl?.color === c ? '0 0 0 2px #1C1C1E, 0 0 0 3.5px #fff' : undefined
+                  }}
+                  title={`Highlight ${c}`}
+                />
+              );
+            })}
+            <div className="w-[1px] h-4 bg-white/20" />
+            <button
+              type="button"
+              onClick={() => {
+                setNoteDraft(hl?.note || '');
+                setActiveSheet('note');
+              }}
+              className="text-[11px] font-medium px-1.5 py-0.5 rounded-lg hover:bg-white/10 cursor-pointer"
+            >
+              {hl?.note ? 'Edit Note' : 'Note'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const snippet = selectedPara.text.slice(0, 260);
+                setSelectedPara(null);
+                setAiInitialPrompt(`Explain and simplify this passage:\n\n"${snippet}"`);
+                setActiveSheet('ai-chat');
+              }}
+              className="text-[11px] font-semibold px-1.5 py-0.5 rounded-lg hover:bg-white/10 cursor-pointer"
+              style={{ color: '#64D2FF' }}
+            >
+              ✦ Explain
+            </button>
+            {hl && (
+              <button
+                type="button"
+                onClick={() => {
+                  deleteHighlight(hl.id);
+                  setSelectedPara(null);
+                  showToast('Highlight removed');
+                }}
+                className="text-[11px] font-medium px-1.5 py-0.5 rounded-lg text-[#FF453A] hover:bg-white/10 cursor-pointer"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div
+      className="h-full flex flex-col relative overflow-hidden"
+      style={{ background: isPdf ? pdfPalette.backdrop : theme.bg, color: chromeTheme.text }}
+    >
+      {/* Brightness Dim Layer */}
+      <div
+        className="fixed inset-0 bg-black pointer-events-none z-50 transition-opacity"
+        style={{ opacity: dimOpacity }}
+      />
+
+      {/* Animated Bookmark Ribbon */}
+      <button
+        type="button"
+        onClick={handleToggleBookmark}
+        className="fixed right-6 z-20 cursor-pointer transition-all duration-300"
+        style={{
+          top: 'max(env(safe-area-inset-top), 4px)',
+          transform: `translateY(${isBookmarked ? '0px' : '-48px'})`,
+          opacity: isBookmarked ? 1 : 0,
+          pointerEvents: isBookmarked ? 'auto' : 'none'
+        }}
+        title="Bookmarked"
+      >
+        <svg width="22" height="36" viewBox="0 0 22 36" fill="#FF3B30">
+          <path d="M0 0h22v36l-11-8-11 8V0z" />
+        </svg>
+      </button>
+
+      {/* Top Frosted Glass Chrome Bar */}
+      <div
+        className={`fixed left-3 right-3 max-w-2xl mx-auto rounded-2xl px-2.5 py-2 flex items-center justify-between z-30 transition-all duration-200 ${chromeTheme.glassClass}`}
+        style={{
+          top: 'max(env(safe-area-inset-top), 10px)',
+          border: `1px solid ${chromeTheme.border}`,
+          boxShadow: `0 8px 24px rgba(0,0,0,${chromeTheme.dark ? '0.42' : '0.09'})`,
+          opacity: chromeVisible ? 1 : 0,
+          transform: `translateY(${chromeVisible ? '0' : '-16px'})`,
+          pointerEvents: chromeVisible ? 'auto' : 'none'
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            speechEngine.stop();
+            goToLibrary();
+          }}
+          className="flex items-center gap-0.5 px-1.5 py-1 rounded-xl text-xs font-semibold cursor-pointer hover:opacity-75"
+          style={{ color: chromeTheme.text }}
+        >
+          <ChevronLeft size={18} />
+          <span>Library</span>
+        </button>
+
+        <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              setTocTab('contents');
+              setActiveSheet('toc');
+            }}
+            className="w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
+            style={{ color: chromeTheme.text }}
+            title="Contents, Bookmarks & Notes"
+          >
+            <List size={18} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSheet('search')}
+            className="w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
+            style={{ color: chromeTheme.text }}
+            title="Search inside document"
+          >
+            <Search size={17} />
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleAudio}
+            className="w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
+            style={{ color: audioOpen ? chromeTheme.accent : chromeTheme.text }}
+            title="Listen (iOS Voices)"
+          >
+            <Headphones size={17} />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAiInitialPrompt(undefined);
+              setActiveSheet('ai-chat');
+            }}
+            className="w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
+            style={{ color: chromeTheme.accent }}
+            title="Ask Papyrus AI"
+          >
+            <Sparkles size={17} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSheet('appearance')}
+            className="px-2 h-8 rounded-xl flex items-center justify-center cursor-pointer"
+            style={{ color: chromeTheme.text }}
+            title={isPdf ? 'PDF Display, Crop & Zoom' : 'Themes & Typography'}
+          >
+            {isPdf ? (
+              <SlidersHorizontal size={17} />
+            ) : (
+              <span className="font-ios-serif font-bold text-sm">Aa</span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleBookmark}
+            className="w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
+            style={{ color: isBookmarked ? '#FF3B30' : chromeTheme.text }}
+            title="Bookmark page"
+          >
+            <Bookmark size={17} fill={isBookmarked ? '#FF3B30' : 'none'} />
+          </button>
+        </div>
+      </div>
+
+      {/* Active PDF Crop / Zoom Quick Pills */}
+      {isPdf && (settings.pdfCropMargins || settings.pdfZoom > 1) && chromeVisible && (
+        <div
+          className="fixed left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5"
+          style={{ top: 'calc(max(env(safe-area-inset-top), 10px) + 54px)' }}
+        >
+          {settings.pdfCropMargins && (
+            <button
+              type="button"
+              onClick={() => updateSettings({ pdfCropMargins: false })}
+              className="px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold shadow cursor-pointer"
+              style={{ background: pdfPalette.accent, color: '#fff' }}
+            >
+              Margins Cropped ✕
+            </button>
+          )}
+          {settings.pdfZoom > 1 && (
+            <button
+              type="button"
+              onClick={() => updateSettings({ pdfZoom: 1 })}
+              className="px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold shadow cursor-pointer"
+              style={{ background: '#1C1C1E', color: '#fff' }}
+            >
+              {Math.round(settings.pdfZoom * 100)}% · Reset
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* MAIN CANVAS: PDF VIEWER OR REFLOWABLE EPUB / ARTICLE READER       */}
+      {/* ================================================================= */}
+      {isPdf ? (
+        <PdfCanvasView
+          docId={doc.id}
+          currentPage={doc.currentPage}
+          pdfFilter={settings.pdfFilter}
+          pdfLayout={settings.pdfLayout}
+          pdfZoom={settings.pdfZoom}
+          pdfCropMargins={settings.pdfCropMargins}
+          onTotalPagesLoaded={(total) => {
+            if (total !== doc.totalPages) {
+              updateProgress(doc.id, 0, doc.currentPage, total);
+            }
+          }}
+          onPageTurn={handleTurnPage}
+          onToggleChrome={() => setChromeVisible((v) => !v)}
+          onCycleZoom={() => {
+            const next = settings.pdfZoom === 1 ? 1.25 : settings.pdfZoom === 1.25 ? 1.5 : 1;
+            updateSettings({ pdfZoom: next });
+            showToast(`PDF Zoom · ${Math.round(next * 100)}%`);
+          }}
+        />
+      ) : (
+        <div
+          className="flex-1 overflow-y-auto no-scrollbar relative"
+          onClick={() => {
+            if (selectedPara) {
+              setSelectedPara(null);
+            } else {
+              setChromeVisible((v) => !v);
+            }
+          }}
+        >
+          {/* Optional Margin Tap Zones in Paged Mode */}
+          {settings.readMode === 'paged' && (
+            <>
+              <div
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleTurnPage(-1);
+                }}
+                className="fixed inset-y-20 left-0 w-9 z-10 cursor-pointer"
+              />
+              <div
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleTurnPage(1);
+                }}
+                className="fixed inset-y-20 right-0 w-9 z-10 cursor-pointer"
+              />
+            </>
+          )}
+
+          <div
+            className={`max-w-2xl mx-auto pt-20 pb-36 ${fontCls}`}
+            style={{ paddingLeft: padX, paddingRight: padX }}
+          >
+            {/* Article Hero Cover & Metadata */}
+            {isArticle && (
+              <div className="mb-5 font-ios-sans">
+                {doc.hasOriginalCover && doc.coverImage ? (
+                  <div className="w-full max-h-56 rounded-2xl overflow-hidden mb-4 relative shadow-md bg-neutral-900">
+                    <img
+                      src={doc.coverImage}
+                      alt={doc.title}
+                      className="w-full h-52 object-cover"
+                    />
+                    <span
+                      className="absolute top-3 left-3 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10.5px] font-semibold shadow"
+                      style={{ background: meta.badgeBg, color: meta.badgeFg }}
+                    >
+                      <PlatformGlyph platform={doc.platform} size={11} color={meta.badgeFg} />
+                      <span>{meta.label}</span>
+                    </span>
+                  </div>
+                ) : (
+                  <div
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold mb-3"
+                    style={{ background: meta.badgeBg, color: meta.badgeFg }}
+                  >
+                    <PlatformGlyph platform={doc.platform} size={11} color={meta.badgeFg} />
+                    <span>{meta.label}</span>
+                  </div>
+                )}
+
+                <h1 className="font-ios-serif font-bold text-2xl leading-snug" style={{ color: theme.text }}>
+                  {doc.title}
+                </h1>
+                <div className="flex flex-wrap items-center justify-between gap-2 mt-1.5 text-xs" style={{ color: theme.muted }}>
+                  <span>
+                    {doc.author}
+                    {doc.subtitle ? ` · ${doc.subtitle}` : ''}
+                  </span>
+                  {doc.sourceUrl && (
+                    <a
+                      href={doc.sourceUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      className="inline-flex items-center gap-1 font-medium"
+                      style={{ color: theme.accent }}
+                    >
+                      <span>Original</span>
+                      <ExternalLink size={12} />
+                    </a>
+                  )}
+                </div>
+
+                {/* Quick AI Summary / Ask AI / Listen Action Strip */}
+                <div
+                  className="flex items-center gap-2 mt-4 flex-wrap"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    onClick={handleSummarize}
+                    disabled={summarizing}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
+                    style={{
+                      background: summaryOpen ? theme.accent : theme.surface,
+                      color: summaryOpen ? '#fff' : theme.text
+                    }}
+                  >
+                    {summarizing ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                    <span>
+                      {summarizing
+                        ? 'Summarizing…'
+                        : doc.summary
+                          ? summaryOpen
+                            ? 'Hide Summary'
+                            : 'Show Summary'
+                          : 'AI Summary'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAiInitialPrompt(undefined);
+                      setActiveSheet('ai-chat');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
+                    style={{ background: theme.surface, color: theme.text }}
+                  >
+                    Ask AI
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleToggleAudio}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
+                    style={{
+                      background: audioOpen ? theme.accent : theme.surface,
+                      color: audioOpen ? '#fff' : theme.text
+                    }}
+                  >
+                    <Headphones size={13} />
+                    <span>Listen</span>
+                  </button>
+                </div>
+
+                {/* Cached AI Summary Card */}
+                {summaryOpen && doc.summary && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="rounded-2xl p-4 mt-4 space-y-2"
+                    style={{ background: theme.surface, border: `1px solid ${theme.accent}44` }}
+                  >
+                    <div className="flex items-center justify-between text-[10.5px] font-bold uppercase tracking-wider">
+                      <span style={{ color: theme.accent }}>✦ AI Summary</span>
+                      <span style={{ color: theme.muted }}>{doc.summary.modelUsed}</span>
+                    </div>
+                    <p className="text-[13px] leading-relaxed" style={{ color: theme.text }}>
+                      {doc.summary.tldr}
+                    </p>
+                    {doc.summary.bullets.length > 0 && (
+                      <ul className="space-y-1 text-xs leading-relaxed pl-4 list-disc" style={{ color: theme.muted }}>
+                        {doc.summary.bullets.map((b, bi) => (
+                          <li key={bi}>{b}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+
+                {/* Article <-> Top Comments Switcher (Reddit & Hacker News) */}
+                {doc.comments && doc.comments.length > 0 && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="rounded-xl p-1 grid grid-cols-2 gap-1 mt-4"
+                    style={{ background: theme.surface }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setArticleTab('article')}
+                      className="py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                      style={{
+                        background: articleTab === 'article' ? theme.card : 'transparent',
+                        color: articleTab === 'article' ? theme.text : theme.muted
+                      }}
+                    >
+                      Article
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setArticleTab('comments')}
+                      className="py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                      style={{
+                        background: articleTab === 'comments' ? theme.card : 'transparent',
+                        color: articleTab === 'comments' ? theme.text : theme.muted
+                      }}
+                    >
+                      Top Comments ({doc.comments.length})
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* EPUB Chapter Header */}
+            {!isArticle && chapter && (settings.readMode === 'scroll' || safeChapterPage === 0) && (
+              <div className="mb-6 pt-1">
+                <div
+                  className="text-[11px] uppercase tracking-[0.16em] font-ios-sans font-semibold"
+                  style={{ color: theme.muted }}
+                >
+                  {chapter.number} · {chapter.readTime}
+                </div>
+                <h2
+                  className="font-bold mt-1 leading-tight"
+                  style={{ fontSize: Math.round(settings.fontSize * 1.45), color: theme.text }}
+                >
+                  {chapter.title}
+                </h2>
+                <div
+                  className="w-10 h-[2px] mt-3 rounded-full"
+                  style={{ background: theme.accent, opacity: 0.65 }}
+                />
+              </div>
+            )}
+
+            {/* Body: Comments OR Paragraphs */}
+            {isArticle && articleTab === 'comments' && doc.comments ? (
+              <div className="space-y-3 font-ios-sans">
+                {doc.comments.map((c) => (
+                  <div
+                    key={c.id}
+                    className="rounded-2xl p-3.5"
+                    style={{
+                      background: theme.surface,
+                      border: `1px solid ${theme.border}`,
+                      marginLeft: c.depth ? 14 : 0
+                    }}
+                  >
+                    <div className="flex items-center justify-between text-[11px] mb-1.5">
+                      <span className="font-semibold" style={{ color: theme.accent }}>
+                        {c.author}
+                      </span>
+                      {c.points && <span style={{ color: theme.muted }}>{c.points}</span>}
+                    </div>
+                    <p className="text-[13px] leading-relaxed" style={{ color: theme.text }}>
+                      {c.text}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div>
+                {(settings.readMode === 'paged'
+                  ? chapterPages[safeChapterPage] || []
+                  : chapter?.paragraphs || []
+                ).map((p, idx) => renderParagraphBlock(p, idx, doc.currentChapter))}
+
+                {/* Next Chapter Footer Button in Scroll Mode */}
+                {!isArticle && settings.readMode === 'scroll' && doc.currentChapter < doc.chapters.length - 1 && (
+                  <div className="pt-6 pb-4 flex justify-center font-ios-sans">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleTurnPage(1);
+                      }}
+                      className="px-5 py-2.5 rounded-full text-xs font-semibold cursor-pointer"
+                      style={{ background: theme.surface, color: theme.accent, border: `1px solid ${theme.border}` }}
+                    >
+                      Next: {doc.chapters[doc.currentChapter + 1].title} →
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Jump-Return Pill */}
+      {jumpReturn && !audioOpen && (
+        <div
+          className="fixed left-1/2 -translate-x-1/2 z-30"
+          style={{ bottom: 'calc(max(env(safe-area-inset-bottom), 14px) + 84px)' }}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              updateProgress(doc.id, jumpReturn.chapterIdx, jumpReturn.pageIdx, doc.totalPages);
+              setJumpReturn(null);
+              showToast('Returned to previous location');
+            }}
+            className="px-4 py-1.5 rounded-full text-xs font-semibold shadow-lg cursor-pointer"
+            style={{ background: chromeTheme.text, color: chromeTheme.dark ? '#1C1C1E' : '#FFFFFF' }}
+          >
+            ↩ Back to {jumpReturn.label}
+          </button>
+        </div>
+      )}
+
+      {/* Bottom Audio Mini-Player OR Frosted Scrubber */}
+      {audioOpen ? (
+        <AudioMiniPlayer
+          theme={chromeTheme}
+          playing={audioPlaying}
+          rate={settings.speechRate}
+          currentParagraph={speakingIdx}
+          totalParagraphs={speakableParagraphs.length}
+          voiceLabel={activeVoiceLabel}
+          onTogglePlay={() => speechEngine.togglePause()}
+          onStep={(d) => speechEngine.jumpTo(speakingIdx + d)}
+          onCycleSpeed={() => {
+            const speeds = [0.85, 1.0, 1.25, 1.5, 1.75, 2.0];
+            const idx = speeds.findIndex((s) => Math.abs(s - settings.speechRate) < 0.05);
+            const next = speeds[(idx + 1) % speeds.length];
+            updateSettings({ speechRate: next });
+            speechEngine.setRate(next);
+          }}
+          onClose={() => {
+            speechEngine.stop();
+            setAudioOpen(false);
+            setAudioPlaying(false);
+          }}
+        />
+      ) : (
+        <div
+          className={`fixed left-3 right-3 max-w-2xl mx-auto rounded-2xl px-3.5 py-2.5 z-30 transition-all duration-200 ${chromeTheme.glassClass}`}
+          style={{
+            bottom: 'max(env(safe-area-inset-bottom), 14px)',
+            border: `1px solid ${chromeTheme.border}`,
+            boxShadow: `0 10px 26px rgba(0,0,0,${chromeTheme.dark ? '0.45' : '0.11'})`,
+            opacity: chromeVisible ? 1 : 0,
+            transform: `translateY(${chromeVisible ? '0' : '18px'})`,
+            pointerEvents: chromeVisible ? 'auto' : 'none'
+          }}
+        >
+          <div className="flex items-center justify-between text-[11px] mb-1.5">
+            <span className="font-medium truncate max-w-[65%]" style={{ color: chromeTheme.text }}>
+              {isPdf
+                ? `${doc.title}`
+                : `${chapter?.number || ''} · ${chapter?.title || doc.title}`}
+            </span>
+            <span className="tabular-nums shrink-0" style={{ color: chromeTheme.muted }}>
+              {isPdf
+                ? `Page ${doc.currentPage + 1}/${doc.totalPages} · ${doc.progressPct}%`
+                : settings.readMode === 'paged'
+                  ? `P.${safeChapterPage + 1}/${chapterPages.length} · ${doc.progressPct}%`
+                  : `${doc.progressPct}%`}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => handleTurnPage(-1)}
+              className="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer"
+              style={{ background: chromeTheme.surface, color: chromeTheme.text }}
+            >
+              <ChevronLeft size={15} />
+            </button>
+            <input
+              type="range"
+              min={1}
+              max={Math.max(1, isPdf ? doc.totalPages : settings.readMode === 'paged' ? chapterPages.length : doc.chapters.length)}
+              value={
+                isPdf
+                  ? doc.currentPage + 1
+                  : settings.readMode === 'paged'
+                    ? safeChapterPage + 1
+                    : doc.currentChapter + 1
+              }
+              onChange={(e) => {
+                saveReturnPoint();
+                const val = Number(e.target.value) - 1;
+                if (isPdf) {
+                  updateProgress(doc.id, 0, val, doc.totalPages);
+                } else if (settings.readMode === 'paged') {
+                  updateProgress(doc.id, doc.currentChapter, val, chapterPages.length);
+                } else {
+                  updateProgress(doc.id, val, 0, 1);
+                }
+              }}
+              className="ios-slider flex-1"
+              style={{ background: chromeTheme.dark ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.12)' }}
+            />
+            <button
+              type="button"
+              onClick={() => handleTurnPage(1)}
+              className="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer"
+              style={{ background: chromeTheme.surface, color: chromeTheme.text }}
+            >
+              <ChevronRight size={15} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* READER BOTTOM SHEETS                                              */}
+      {/* ================================================================= */}
+      {activeSheet === 'ai-chat' && (
+        <AiChatSheet
+          doc={doc}
+          theme={chromeTheme}
+          initialPrompt={aiInitialPrompt}
+          onClose={() => setActiveSheet(null)}
+          onOpenSettings={() => {
+            setActiveSheet(null);
+            speechEngine.stop();
+            setLibraryTab('settings');
+            goToLibrary();
+          }}
+        />
+      )}
+
+      {activeSheet && activeSheet !== 'ai-chat' && (
+        <div
+          onClick={() => setActiveSheet(null)}
+          className="fixed inset-0 z-50 flex flex-col justify-end"
+          style={{ background: 'rgba(0,0,0,0.38)', backdropFilter: 'blur(3px)' }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="anim-sheet w-full max-w-xl mx-auto rounded-t-[28px] px-4 pt-3 safe-pb flex flex-col"
+            style={{
+              background: chromeTheme.dark ? '#1C1C1E' : '#F2F2F7',
+              maxHeight: '78vh',
+              boxShadow: '0 -12px 36px rgba(0,0,0,0.28)'
+            }}
+          >
+            <div
+              className="w-10 h-1 rounded-full mx-auto mb-3 shrink-0"
+              style={{ background: chromeTheme.dark ? 'rgba(255,255,255,0.24)' : 'rgba(0,0,0,0.18)' }}
+            />
+
+            {/* APPEARANCE SHEET (PDF vs EPUB/Article) */}
+            {activeSheet === 'appearance' && (
+              <div className="space-y-3 overflow-y-auto no-scrollbar pb-2">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[15px] font-semibold" style={{ color: chromeTheme.text }}>
+                    {isPdf ? 'PDF Display & Zoom' : 'Themes & Typography'}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setActiveSheet(null)}
+                    className="w-7 h-7 rounded-full flex items-center justify-center cursor-pointer"
+                    style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff', color: chromeTheme.muted }}
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+
+                {/* Brightness */}
+                <div
+                  className="rounded-2xl px-3.5 py-2.5 flex items-center gap-3"
+                  style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                >
+                  <Sun size={15} style={{ color: chromeTheme.muted }} />
+                  <input
+                    type="range"
+                    min={55}
+                    max={100}
+                    value={settings.brightness}
+                    onChange={(e) => updateSettings({ brightness: Number(e.target.value) })}
+                    className="ios-slider flex-1"
+                    style={{ background: chromeTheme.dark ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.12)' }}
+                  />
+                  <span className="text-xs tabular-nums w-9 text-right" style={{ color: chromeTheme.muted }}>
+                    {settings.brightness}%
+                  </span>
+                </div>
+
+                {isPdf ? (
+                  <>
+                    {/* PDF Layout */}
+                    <div
+                      className="rounded-2xl p-1 grid grid-cols-2 gap-1"
+                      style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                    >
+                      {(['single', 'scroll'] as const).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => updateSettings({ pdfLayout: m })}
+                          className="py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                          style={{
+                            background: settings.pdfLayout === m ? chromeTheme.accent : 'transparent',
+                            color: settings.pdfLayout === m ? '#fff' : chromeTheme.text
+                          }}
+                        >
+                          {m === 'single' ? 'Single Page' : 'Vertical Scroll'}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* PDF Color Filters */}
+                    <div className="grid grid-cols-4 gap-2">
+                      {(Object.keys(PDF_FILTERS) as PdfFilterId[]).map((fid) => {
+                        const f = PDF_FILTERS[fid];
+                        const active = settings.pdfFilter === fid;
+                        return (
+                          <button
+                            key={fid}
+                            type="button"
+                            onClick={() => updateSettings({ pdfFilter: fid })}
+                            className="rounded-2xl py-2.5 flex flex-col items-center gap-1 cursor-pointer"
+                            style={{
+                              background: f.swatchBg,
+                              color: f.swatchText,
+                              border: `2px solid ${active ? chromeTheme.accent : chromeTheme.border}`
+                            }}
+                          >
+                            <span className="text-xs font-bold">PDF</span>
+                            <span className="text-[10px] font-medium">{f.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Auto-Crop Margins Toggle */}
+                    <button
+                      type="button"
+                      onClick={() => updateSettings({ pdfCropMargins: !settings.pdfCropMargins })}
+                      className="w-full rounded-2xl px-3.5 py-3 flex items-center justify-between cursor-pointer text-left"
+                      style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <Crop size={16} style={{ color: chromeTheme.accent }} />
+                        <div>
+                          <div className="text-xs font-semibold" style={{ color: chromeTheme.text }}>
+                            Auto-Crop Margins
+                          </div>
+                          <div className="text-[11px]" style={{ color: chromeTheme.muted }}>
+                            Trim blank PDF borders to enlarge text
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        className="px-2.5 py-1 rounded-full text-[11px] font-semibold"
+                        style={{
+                          background: settings.pdfCropMargins ? '#34C759' : chromeTheme.surface,
+                          color: settings.pdfCropMargins ? '#fff' : chromeTheme.muted
+                        }}
+                      >
+                        {settings.pdfCropMargins ? 'On' : 'Off'}
+                      </span>
+                    </button>
+
+                    {/* PDF Zoom */}
+                    <div className="rounded-2xl p-3" style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}>
+                      <div className="text-[11px] font-medium mb-2" style={{ color: chromeTheme.muted }}>
+                        Page Zoom
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {[1, 1.15, 1.35, 1.6].map((z) => (
+                          <button
+                            key={z}
+                            type="button"
+                            onClick={() => updateSettings({ pdfZoom: z })}
+                            className="py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
+                            style={{
+                              background: settings.pdfZoom === z ? chromeTheme.accent : chromeTheme.surface,
+                              color: settings.pdfZoom === z ? '#fff' : chromeTheme.text
+                            }}
+                          >
+                            {z === 1 ? 'Fit' : `${Math.round(z * 100)}%`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    {/* EPUB / Article Mode */}
+                    <div
+                      className="rounded-2xl p-1 grid grid-cols-2 gap-1"
+                      style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                    >
+                      {(['scroll', 'paged'] as const).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => updateSettings({ readMode: m })}
+                          className="py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                          style={{
+                            background: settings.readMode === m ? chromeTheme.accent : 'transparent',
+                            color: settings.readMode === m ? '#fff' : chromeTheme.text
+                          }}
+                        >
+                          {m === 'scroll' ? 'Vertical Scroll' : 'Paginated'}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Themes */}
+                    <div className="grid grid-cols-4 gap-2">
+                      {(Object.keys(READING_THEMES) as ReadingThemeId[]).map((tid) => {
+                        const t = READING_THEMES[tid];
+                        const active = settings.theme === tid;
+                        return (
+                          <button
+                            key={tid}
+                            type="button"
+                            onClick={() => updateSettings({ theme: tid })}
+                            className="rounded-2xl py-2.5 flex flex-col items-center gap-1 cursor-pointer"
+                            style={{
+                              background: t.swatchBg,
+                              color: t.swatchText,
+                              border: `2px solid ${active ? chromeTheme.accent : chromeTheme.border}`
+                            }}
+                          >
+                            <span className="font-ios-serif text-sm font-bold">Aa</span>
+                            <span className="text-[10px] font-medium">{t.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Font Size */}
+                    <div
+                      className="rounded-2xl p-2 grid grid-cols-2 gap-2"
+                      style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => updateSettings({ fontSize: Math.max(13, settings.fontSize - 1) })}
+                        className="py-2 rounded-xl text-sm font-semibold cursor-pointer"
+                        style={{ background: chromeTheme.surface, color: chromeTheme.text }}
+                      >
+                        A−
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateSettings({ fontSize: Math.min(24, settings.fontSize + 1) })}
+                        className="py-2 rounded-xl text-lg font-semibold cursor-pointer"
+                        style={{ background: chromeTheme.surface, color: chromeTheme.text }}
+                      >
+                        A+
+                      </button>
+                    </div>
+
+                    {/* Typeface */}
+                    <div className="rounded-2xl p-2.5" style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(Object.keys(FONT_MAP) as FontFamilyId[]).map((fid) => (
+                          <button
+                            key={fid}
+                            type="button"
+                            onClick={() => updateSettings({ fontFamily: fid })}
+                            className={`${FONT_MAP[fid].className} py-2 px-3 rounded-xl text-xs font-medium text-left cursor-pointer`}
+                            style={{
+                              background: settings.fontFamily === fid ? chromeTheme.accent : chromeTheme.surface,
+                              color: settings.fontFamily === fid ? '#fff' : chromeTheme.text
+                            }}
+                          >
+                            {FONT_MAP[fid].label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Spacing & Margins */}
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="rounded-2xl p-2.5" style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}>
+                        <div className="text-[11px] font-medium mb-1.5" style={{ color: chromeTheme.muted }}>
+                          Spacing
+                        </div>
+                        <div className="flex gap-1">
+                          {(['compact', 'balanced', 'relaxed'] as LineHeightId[]).map((lh, i) => (
+                            <button
+                              key={lh}
+                              type="button"
+                              onClick={() => updateSettings({ lineHeight: lh })}
+                              className="flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                              style={{
+                                background: settings.lineHeight === lh ? chromeTheme.accent : chromeTheme.surface,
+                                color: settings.lineHeight === lh ? '#fff' : chromeTheme.text
+                              }}
+                            >
+                              {['S', 'M', 'L'][i]}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="rounded-2xl p-2.5" style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}>
+                        <div className="text-[11px] font-medium mb-1.5" style={{ color: chromeTheme.muted }}>
+                          Margins
+                        </div>
+                        <div className="flex gap-1">
+                          {(['narrow', 'medium', 'wide'] as MarginId[]).map((m, i) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => updateSettings({ margins: m })}
+                              className="flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                              style={{
+                                background: settings.margins === m ? chromeTheme.accent : chromeTheme.surface,
+                                color: settings.margins === m ? '#fff' : chromeTheme.text
+                              }}
+                            >
+                              {['S', 'M', 'L'][i]}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* TOC / PDF PAGES / BOOKMARKS / NOTES SHEET */}
+            {activeSheet === 'toc' && (
+              <div className="flex flex-col flex-1 min-h-0">
+                <div className="flex items-center justify-between mb-3 shrink-0">
+                  <div className="min-w-0">
+                    <h3 className="text-[15px] font-semibold truncate" style={{ color: chromeTheme.text }}>
+                      {doc.title}
+                    </h3>
+                    <div className="text-xs truncate" style={{ color: chromeTheme.muted }}>
+                      {doc.author}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveSheet(null)}
+                    className="w-7 h-7 rounded-full flex items-center justify-center cursor-pointer"
+                    style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff', color: chromeTheme.muted }}
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+
+                <div
+                  className="rounded-xl p-1 grid grid-cols-3 gap-1 mb-3 shrink-0"
+                  style={{ background: chromeTheme.dark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)' }}
+                >
+                  {[
+                    { id: 'contents' as const, label: isPdf ? 'Pages' : 'Contents' },
+                    { id: 'bookmarks' as const, label: `Saved (${docBookmarks.length})` },
+                    { id: 'notes' as const, label: `Notes (${docHighlights.length})` }
+                  ].map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setTocTab(t.id)}
+                      className="py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                      style={{
+                        background: tocTab === t.id ? (chromeTheme.dark ? '#2C2C2E' : '#fff') : 'transparent',
+                        color: tocTab === t.id ? chromeTheme.text : chromeTheme.muted
+                      }}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex-1 overflow-y-auto no-scrollbar space-y-2 pb-2">
+                  {tocTab === 'contents' &&
+                    (isPdf ? (
+                      <div className="grid grid-cols-3 gap-2">
+                        {Array.from({ length: doc.totalPages }, (_, idx) => {
+                          const active = doc.currentPage === idx;
+                          const outlineEntry = doc.pdfOutline?.find((o) => o.pageIdx === idx);
+                          return (
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() => {
+                                saveReturnPoint();
+                                updateProgress(doc.id, 0, idx, doc.totalPages);
+                                setActiveSheet(null);
+                              }}
+                              className="rounded-xl p-3 text-left cursor-pointer"
+                              style={{
+                                background: chromeTheme.dark ? '#2C2C2E' : '#fff',
+                                border: `1.5px solid ${active ? chromeTheme.accent : chromeTheme.border}`
+                              }}
+                            >
+                              <div
+                                className="text-xs font-bold"
+                                style={{ color: active ? chromeTheme.accent : chromeTheme.text }}
+                              >
+                                Page {idx + 1}
+                              </div>
+                              <div className="text-[10px] truncate mt-1" style={{ color: chromeTheme.muted }}>
+                                {outlineEntry?.title || doc.chapters[idx]?.paragraphs[0]?.text?.slice(0, 32) || 'PDF Sheet'}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      doc.chapters.map((ch, idx) => (
+                        <button
+                          key={ch.id}
+                          type="button"
+                          onClick={() => {
+                            saveReturnPoint();
+                            updateProgress(doc.id, idx, 0, 1);
+                            setActiveSheet(null);
+                          }}
+                          className="w-full text-left px-3.5 py-3 rounded-2xl flex items-center justify-between gap-2 cursor-pointer"
+                          style={{
+                            background: chromeTheme.dark ? '#2C2C2E' : '#fff',
+                            border: `1px solid ${doc.currentChapter === idx ? chromeTheme.accent : chromeTheme.border}`
+                          }}
+                        >
+                          <div className="min-w-0">
+                            <div
+                              className="text-[10.5px] font-semibold uppercase"
+                              style={{ color: doc.currentChapter === idx ? chromeTheme.accent : chromeTheme.muted }}
+                            >
+                              {ch.number}
+                            </div>
+                            <div className="text-xs font-semibold truncate mt-0.5" style={{ color: chromeTheme.text }}>
+                              {ch.title}
+                            </div>
+                          </div>
+                          <span className="text-[11px] shrink-0" style={{ color: chromeTheme.muted }}>
+                            {ch.readTime}
+                          </span>
+                        </button>
+                      ))
+                    ))}
+
+                  {tocTab === 'bookmarks' &&
+                    (docBookmarks.length === 0 ? (
+                      <div
+                        className="rounded-2xl p-6 text-center text-xs"
+                        style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff', color: chromeTheme.muted }}
+                      >
+                        No bookmarks in this document yet.
+                      </div>
+                    ) : (
+                      docBookmarks.map((bm) => (
+                        <div
+                          key={bm.id}
+                          onClick={() => {
+                            saveReturnPoint();
+                            updateProgress(doc.id, bm.chapterIdx, bm.pageIdx, doc.totalPages);
+                            setActiveSheet(null);
+                          }}
+                          className="rounded-2xl p-3.5 flex items-start justify-between gap-2 cursor-pointer"
+                          style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold" style={{ color: chromeTheme.text }}>
+                              ● {bm.label}
+                            </div>
+                            <p className="text-xs mt-1 line-clamp-2" style={{ color: chromeTheme.muted }}>
+                              “{bm.snippet}”
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              deleteBookmark(bm.id);
+                            }}
+                            className="text-xs text-[#FF3B30] cursor-pointer"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ))
+                    ))}
+
+                  {tocTab === 'notes' &&
+                    (docHighlights.length === 0 ? (
+                      <div
+                        className="rounded-2xl p-6 text-center text-xs"
+                        style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff', color: chromeTheme.muted }}
+                      >
+                        Tap any paragraph to highlight or attach a personal note.
+                      </div>
+                    ) : (
+                      docHighlights.map((hl) => (
+                        <div
+                          key={hl.id}
+                          onClick={() => {
+                            saveReturnPoint();
+                            updateProgress(doc.id, hl.chapterIdx, hl.pageIdx, doc.totalPages);
+                            setActiveSheet(null);
+                          }}
+                          className="rounded-2xl p-3.5 cursor-pointer"
+                          style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                        >
+                          <p className="font-ios-serif text-xs leading-relaxed" style={{ color: chromeTheme.text }}>
+                            “{hl.text}”
+                          </p>
+                          {hl.note && (
+                            <div className="mt-2 pt-2 text-xs" style={{ borderTop: `1px solid ${chromeTheme.border}`, color: chromeTheme.accent }}>
+                              Note: {hl.note}
+                            </div>
+                          )}
+                        </div>
+                      ))
+                    ))}
+                </div>
+              </div>
+            )}
+
+            {/* IN-DOCUMENT SEARCH SHEET */}
+            {activeSheet === 'search' && (
+              <div className="flex flex-col flex-1 min-h-0">
+                <div className="flex items-center justify-between mb-3 shrink-0">
+                  <h3 className="text-[15px] font-semibold" style={{ color: chromeTheme.text }}>
+                    Search in {isPdf ? 'PDF' : isArticle ? 'Article' : 'Book'}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setActiveSheet(null)}
+                    className="w-7 h-7 rounded-full flex items-center justify-center cursor-pointer"
+                    style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff', color: chromeTheme.muted }}
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+
+                <div
+                  className="flex items-center gap-2 rounded-xl px-3 py-2 mb-3 shrink-0"
+                  style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff', border: `1px solid ${chromeTheme.border}` }}
+                >
+                  <Search size={15} style={{ color: chromeTheme.muted }} />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Type at least 2 characters…"
+                    className="flex-1 bg-transparent outline-none text-sm"
+                    style={{ color: chromeTheme.text }}
+                    autoFocus
+                  />
+                </div>
+
+                <div className="flex-1 overflow-y-auto no-scrollbar space-y-2 pb-2">
+                  {searchQuery.trim().length < 2 ? (
+                    <div className="text-center text-xs py-6" style={{ color: chromeTheme.muted }}>
+                      Search across all extracted text in this document.
+                    </div>
+                  ) : searchMatches.length === 0 ? (
+                    <div className="text-center text-xs py-6" style={{ color: chromeTheme.muted }}>
+                      No matches found for “{searchQuery}”.
+                    </div>
+                  ) : (
+                    searchMatches.map((m, i) => (
+                      <button
+                        key={`${m.paraId}-${i}`}
+                        type="button"
+                        onClick={() => {
+                          saveReturnPoint();
+                          updateProgress(doc.id, m.chapterIdx, m.pageIdx, doc.totalPages);
+                          setActiveSheet(null);
+                        }}
+                        className="w-full text-left rounded-2xl p-3 cursor-pointer"
+                        style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                      >
+                        <div className="text-[11px] font-semibold mb-1" style={{ color: chromeTheme.accent }}>
+                          {m.label}
+                        </div>
+                        <p className="font-ios-serif text-xs line-clamp-3" style={{ color: chromeTheme.text }}>
+                          {m.text}
+                        </p>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* NOTE EDITOR SHEET */}
+            {activeSheet === 'note' && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[15px] font-semibold" style={{ color: chromeTheme.text }}>
+                    Passage Note
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setActiveSheet(null)}
+                    className="text-xs font-medium cursor-pointer"
+                    style={{ color: chromeTheme.muted }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+                {selectedPara && (
+                  <div
+                    className="rounded-xl p-2.5 font-ios-serif text-xs line-clamp-3"
+                    style={{
+                      background: chromeTheme.dark ? '#2C2C2E' : '#fff',
+                      color: chromeTheme.muted,
+                      borderLeft: `3px solid ${chromeTheme.accent}`
+                    }}
+                  >
+                    “{selectedPara.text}”
+                  </div>
+                )}
+                <textarea
+                  rows={4}
+                  value={noteDraft}
+                  onChange={(e) => setNoteDraft(e.target.value)}
+                  placeholder="Write your reflection or note…"
+                  className="w-full rounded-xl p-3 text-sm outline-none resize-none"
+                  style={{
+                    background: chromeTheme.dark ? '#2C2C2E' : '#fff',
+                    color: chromeTheme.text,
+                    border: `1px solid ${chromeTheme.border}`
+                  }}
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveNote}
+                  className="w-full py-2.5 rounded-xl text-sm font-semibold cursor-pointer"
+                  style={{ background: chromeTheme.accent, color: '#fff' }}
+                >
+                  Save Note
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

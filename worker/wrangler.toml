@@ -1,0 +1,3 @@
+name = "papyrus-extractor"
+main = "papyrus-extractor.js"
+compatibility_date = "2025-01-01"

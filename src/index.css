@@ -1,0 +1,181 @@
+@import "tailwindcss";
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overscroll-behavior-y: none;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* iOS Safe Area Helpers */
+.safe-pt {
+  padding-top: max(env(safe-area-inset-top), 12px);
+}
+.safe-pb {
+  padding-bottom: max(env(safe-area-inset-bottom), 14px);
+}
+
+/* Frosted Glass Chrome */
+.ios-glass-light {
+  background: rgba(255, 255, 255, 0.84);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+}
+.ios-glass-sepia {
+  background: rgba(248, 241, 227, 0.88);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+}
+.ios-glass-quiet {
+  background: rgba(44, 44, 46, 0.88);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+}
+.ios-glass-oled {
+  background: rgba(14, 14, 16, 0.9);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+}
+
+/* Reading Typography */
+.font-ios-serif {
+  font-family: "New York", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+}
+.font-ios-sans {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+}
+.font-ios-classic {
+  font-family: Georgia, "Times New Roman", serif;
+}
+.font-ios-editorial {
+  font-family: "Charter", "Bitstream Charter", Cambria, Georgia, serif;
+}
+
+/* Highlights & Active Speech Highlight */
+.hl-yellow {
+  background: rgba(255, 214, 10, 0.36);
+  border-radius: 4px;
+  padding: 1px 2px;
+}
+.hl-green {
+  background: rgba(52, 199, 89, 0.3);
+  border-radius: 4px;
+  padding: 1px 2px;
+}
+.hl-blue {
+  background: rgba(10, 132, 255, 0.26);
+  border-radius: 4px;
+  padding: 1px 2px;
+}
+.hl-pink {
+  background: rgba(255, 55, 95, 0.26);
+  border-radius: 4px;
+  padding: 1px 2px;
+}
+
+.audio-speaking-block {
+  background: rgba(10, 132, 255, 0.14);
+  box-shadow: -3px 0 0 0 #0a84ff;
+  border-radius: 6px;
+  padding: 6px 8px;
+  transition: background-color 0.22s ease;
+}
+
+/* Book Spine Realism */
+.book-cover {
+  position: relative;
+  overflow: hidden;
+  box-shadow: 0 10px 24px -6px rgba(0, 0, 0, 0.28), 0 2px 6px rgba(0, 0, 0, 0.12);
+}
+.book-cover::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 9px;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.22) 0%, rgba(0, 0, 0, 0.2) 48%, rgba(255, 255, 255, 0.1) 100%);
+  pointer-events: none;
+  z-index: 4;
+}
+
+/* Hide scrollbars cleanly */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Animations */
+@keyframes sheetUp {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+.anim-sheet {
+  animation: sheetUp 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes popIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+.anim-pop {
+  animation: popIn 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes eqPulse {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+.eq-bar-1 {
+  animation: eqPulse 0.7s ease-in-out infinite;
+}
+.eq-bar-2 {
+  animation: eqPulse 0.55s ease-in-out 0.15s infinite;
+}
+.eq-bar-3 {
+  animation: eqPulse 0.8s ease-in-out 0.3s infinite;
+}
+
+/* Custom iOS Range Slider */
+input[type="range"].ios-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  outline: none;
+}
+input[type="range"].ios-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  cursor: pointer;
+}

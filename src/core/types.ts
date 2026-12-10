@@ -1,0 +1,154 @@
+export type PlatformSource =
+  | 'epub'
+  | 'pdf'
+  | 'x'
+  | 'reddit'
+  | 'medium'
+  | 'hn'
+  | 'substack'
+  | 'web';
+
+export type DocumentKind = 'epub' | 'pdf' | 'article';
+
+export type HighlightColor = 'yellow' | 'green' | 'blue' | 'pink';
+
+export type ReadingThemeId = 'paper' | 'sepia' | 'quiet' | 'oled';
+export type PdfFilterId = 'original' | 'sepia' | 'dark' | 'oled';
+export type FontFamilyId = 'serif' | 'sans' | 'classic' | 'editorial';
+export type LineHeightId = 'compact' | 'balanced' | 'relaxed';
+export type MarginId = 'narrow' | 'medium' | 'wide';
+
+export type AiProviderId =
+  | 'openrouter'
+  | 'gemini'
+  | 'groq'
+  | 'openai'
+  | 'anthropic'
+  | 'custom';
+
+export interface TextParagraph {
+  id: string;
+  text: string;
+  html?: string;
+  imageUrl?: string;
+  imageCaption?: string;
+  isHeading?: boolean;
+  isQuote?: boolean;
+}
+
+export interface ChapterContent {
+  id: string;
+  number: string;
+  title: string;
+  readTime: string;
+  paragraphs: TextParagraph[];
+}
+
+export interface CommentItem {
+  id: string;
+  author: string;
+  points?: string;
+  text: string;
+  depth?: number;
+}
+
+export interface AiSummary {
+  tldr: string;
+  bullets: string[];
+  modelUsed: string;
+  createdAt: number;
+}
+
+export interface AiChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt: number;
+}
+
+export interface PapyrusDocument {
+  id: string;
+  kind: DocumentKind;
+  platform: PlatformSource;
+  title: string;
+  author: string;
+  subtitle?: string;
+  sourceUrl?: string;
+  /** Original post cover / EPUB cover / PDF page-1 thumbnail (data URL or remote URL) */
+  coverImage?: string;
+  /** True if we found an authentic cover image; false triggers the platform-logo fallback cover */
+  hasOriginalCover: boolean;
+  fileSize?: string;
+  addedAt: number;
+  lastOpenedAt: number;
+
+  // Reading Position
+  currentChapter: number;
+  currentPage: number; // 0-indexed page within chapter (EPUB) or PDF page index
+  totalPages: number;
+  progressPct: number;
+
+  // Content (EPUB chapters, adapted article chapter, or extracted PDF page text for search/AI/audio)
+  chapters: ChapterContent[];
+  /** Curated top comments for Reddit & Hacker News items */
+  comments?: CommentItem[];
+  /** PDF outline / TOC entries */
+  pdfOutline?: { title: string; pageIdx: number }[];
+  /** Indicates a raw binary PDF blob is stored in IndexedDB `blobs` store */
+  hasBinaryBlob?: boolean;
+
+  // Cached AI artifacts
+  summary?: AiSummary;
+  chatHistory: AiChatMessage[];
+}
+
+export interface HighlightItem {
+  id: string;
+  docId: string;
+  chapterIdx: number;
+  pageIdx: number;
+  paraId: string;
+  color: HighlightColor;
+  text: string;
+  note: string;
+  createdAt: number;
+}
+
+export interface BookmarkItem {
+  id: string;
+  docId: string;
+  chapterIdx: number;
+  pageIdx: number;
+  label: string;
+  snippet: string;
+  createdAt: number;
+}
+
+export interface AiConfig {
+  provider: AiProviderId;
+  apiKey: string;
+  model: string;
+  customBaseUrl: string;
+}
+
+export interface ReaderSettings {
+  theme: ReadingThemeId;
+  fontFamily: FontFamilyId;
+  fontSize: number;
+  lineHeight: LineHeightId;
+  margins: MarginId;
+  brightness: number;
+  readMode: 'paged' | 'scroll';
+  // PDF settings
+  pdfFilter: PdfFilterId;
+  pdfLayout: 'single' | 'scroll';
+  pdfZoom: number;
+  pdfCropMargins: boolean;
+  // Audio settings
+  speechRate: number;
+  preferredVoiceURI: string;
+  // Extraction settings
+  workerUrl: string;
+  // AI
+  ai: AiConfig;
+}
