@@ -122,8 +122,59 @@ export const SmartBookCover: React.FC<{
   compact?: boolean;
 }> = ({ doc, compact = false }) => {
   const [imgFailed, setImgFailed] = useState(false);
+  const [isLandscape, setIsLandscape] = useState(false);
+
+  React.useEffect(() => {
+    setImgFailed(false);
+    setIsLandscape(false);
+  }, [doc.coverImage]);
+
   const meta = PLATFORM_META[doc.platform];
   const showOriginal = Boolean(doc.coverImage && doc.hasOriginalCover && !imgFailed);
+
+  const handleLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
+    const { naturalWidth, naturalHeight } = e.currentTarget;
+    if (naturalWidth > 0 && naturalHeight > 0) {
+      setIsLandscape(naturalWidth / naturalHeight > 1.25);
+    }
+  };
+
+  // The resume card already shows title, author and progress beside this thumbnail.
+  if (compact) {
+    return (
+      <div
+        className="book-cover w-full aspect-[3/4] rounded-lg grid place-items-center relative overflow-hidden"
+        style={{ background: meta.fallbackBg }}
+      >
+        {showOriginal ? (
+          <>
+            {isLandscape && (
+              <img
+                src={doc.coverImage}
+                alt=""
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 w-full h-full object-cover blur-md scale-125 brightness-50"
+              />
+            )}
+            <img
+              src={doc.coverImage}
+              alt=""
+              referrerPolicy="no-referrer"
+              onLoad={handleLoad}
+              onError={() => setImgFailed(true)}
+              className={
+                isLandscape
+                  ? 'relative z-10 w-full aspect-video object-cover shadow-sm'
+                  : 'w-full h-full object-cover'
+              }
+            />
+          </>
+        ) : (
+          <PlatformGlyph platform={doc.platform} size={25} />
+        )}
+      </div>
+    );
+  }
 
   const cornerBadge = (
     <span
@@ -131,31 +182,57 @@ export const SmartBookCover: React.FC<{
       style={{
         background: meta.badgeBg,
         color: meta.badgeFg,
-        width: compact ? 20 : 24,
-        height: compact ? 20 : 24,
+        width: 24,
+        height: 24,
         border: '1px solid rgba(255,255,255,0.22)'
       }}
       title={meta.label}
     >
-      <PlatformGlyph platform={doc.platform} size={compact ? 10 : 12} color={meta.badgeFg} />
+      <PlatformGlyph platform={doc.platform} size={12} color={meta.badgeFg} />
     </span>
   );
 
   if (showOriginal) {
     return (
-      <div className="book-cover w-full aspect-[3/4] rounded-xl relative bg-neutral-900">
-        <img
-          src={doc.coverImage}
-          alt={doc.title}
-          onError={() => setImgFailed(true)}
-          className="absolute inset-0 w-full h-full object-cover"
-          loading="lazy"
-        />
+      <div className="book-cover w-full aspect-[3/4] rounded-xl relative bg-neutral-900 overflow-hidden">
+        {isLandscape ? (
+          <>
+            {/* Ambient blurred fill so 16:9 landscape article covers look natural inside 3:4 cards */}
+            <img
+              src={doc.coverImage}
+              alt=""
+              referrerPolicy="no-referrer"
+              className="absolute inset-0 w-full h-full object-cover blur-xl scale-125 brightness-[0.42]"
+            />
+            <div className="absolute inset-x-0 top-10 px-2 z-[5]">
+              <img
+                src={doc.coverImage}
+                alt={doc.title}
+                referrerPolicy="no-referrer"
+                onLoad={handleLoad}
+                onError={() => setImgFailed(true)}
+                className="w-full aspect-video object-cover rounded-lg shadow-lg"
+                loading="lazy"
+              />
+            </div>
+          </>
+        ) : (
+          <img
+            src={doc.coverImage}
+            alt={doc.title}
+            referrerPolicy="no-referrer"
+            onLoad={handleLoad}
+            onError={() => setImgFailed(true)}
+            className="absolute inset-0 w-full h-full object-cover"
+            loading="lazy"
+          />
+        )}
         <div
           className="absolute inset-0 flex flex-col justify-between p-2.5 z-10"
           style={{
-            background:
-              'linear-gradient(180deg, rgba(0,0,0,0.28) 0%, rgba(0,0,0,0.04) 40%, rgba(0,0,0,0.82) 100%)'
+            background: isLandscape
+              ? 'linear-gradient(180deg, rgba(0,0,0,0.34) 0%, rgba(0,0,0,0.0) 35%, rgba(0,0,0,0.88) 100%)'
+              : 'linear-gradient(180deg, rgba(0,0,0,0.28) 0%, rgba(0,0,0,0.04) 40%, rgba(0,0,0,0.82) 100%)'
           }}
         >
           <div className="flex items-center justify-between gap-1">

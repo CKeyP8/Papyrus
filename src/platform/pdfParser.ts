@@ -78,11 +78,13 @@ export async function parsePdfFile(
     // Ignore malformed outlines
   }
 
-  // Extract text for each page (capped safely for huge scanned PDFs so import stays snappy on iPhone)
-  const maxTextPages = Math.min(pdf.numPages, 250);
+  // Extract text across ALL PDF pages (zero page cap; yields periodically so iOS Safari stays responsive)
   const chapters: ChapterContent[] = [];
 
-  for (let pageNum = 1; pageNum <= maxTextPages; pageNum++) {
+  for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+    if (pageNum % 25 === 0) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
     let paragraphs: TextParagraph[] = [];
     try {
       const page = await pdf.getPage(pageNum);

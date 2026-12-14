@@ -254,9 +254,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                 <>
                   {/* Continue Reading Hero (when viewing All without search) */}
                   {recentDoc && libraryFilter === 'all' && !searchTerm && (
-                    <div
+                    <button
+                      type="button"
                       onClick={() => openDocument(recentDoc.id)}
-                      className="rounded-[22px] p-3.5 cursor-pointer transition active:scale-[0.985]"
+                      className="w-full text-left rounded-[22px] p-3.5 cursor-pointer transition active:scale-[0.985]"
                       style={{
                         background: card,
                         border: `1px solid ${border}`,
@@ -288,10 +289,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                               className="flex items-center justify-between text-[11px] mb-1"
                               style={{ color: muted }}
                             >
-                              <span>
+                              <span className="truncate">
                                 {recentDoc.kind === 'pdf'
                                   ? `Page ${recentDoc.currentPage + 1} of ${recentDoc.totalPages}`
                                   : recentDoc.chapters[recentDoc.currentChapter]?.number || 'Reading'}
+                                {recentDoc.kind === 'epub' && settings.readMode === 'paged' && recentDoc.position &&
+                                  ` · Page ${recentDoc.currentPage + 1}`}
                               </span>
                               <span className="font-semibold tabular-nums" style={{ color: fg }}>
                                 {recentDoc.progressPct}%
@@ -311,7 +314,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                           </div>
                         </div>
                       </div>
-                    </div>
+                    </button>
                   )}
 
                   {/* Shelf Grid */}

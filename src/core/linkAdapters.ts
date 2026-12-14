@@ -65,15 +65,76 @@ function htmlToParagraphs(html: string, idPrefix: string): TextParagraph[] {
   return out;
 }
 
-function extractOgImage(doc: Document): string | undefined {
+function normalizeImageUrl(raw: unknown, pageUrl?: string): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  let cleaned = raw.trim().replace(/&amp;/g, '&');
+  if (!cleaned || cleaned.startsWith('data:')) return undefined;
+  if (cleaned.startsWith('//')) cleaned = `https:${cleaned}`;
+  if (!/^https?:\/\//i.test(cleaned)) {
+    if (!pageUrl) return undefined;
+    try {
+      cleaned = new URL(cleaned, pageUrl).toString();
+    } catch {
+      return undefined;
+    }
+  }
+  const lower = cleaned.toLowerCase();
+  if (
+    lower.endsWith('.svg') ||
+    lower.includes('.svg?') ||
+    lower.includes('favicon') ||
+    lower.includes('/emoji/') ||
+    lower.includes('1x1') ||
+    lower.includes('pixel.gif')
+  ) {
+    return undefined;
+  }
+  return cleaned;
+}
+
+/**
+ * Free, CORS-friendly OpenGraph metadata lookup (Microlink) used as a reliable fallback
+ * to capture 16:9 og:image / twitter:image hero covers for Medium, Substack, blogs, and news.
+ */
+async function fetchOgCoverFallback(targetUrl: string): Promise<string | undefined> {
+  try {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 5500);
+    const res = await fetch(
+      `https://api.microlink.io/?url=${encodeURIComponent(targetUrl)}&audio=false&video=false&iframe=false`,
+      { signal: controller.signal }
+    );
+    window.clearTimeout(timeout);
+    if (!res.ok) return undefined;
+    const json = await res.json().catch(() => null);
+    return (
+      normalizeImageUrl(json?.data?.image?.url, targetUrl) ||
+      normalizeImageUrl(json?.data?.logo?.url, targetUrl)
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+function extractOgImage(doc: Document, pageUrl?: string): string | undefined {
   const selectors = [
+    'meta[property="og:image:secure_url"]',
     'meta[property="og:image"]',
+    'meta[name="twitter:image:src"]',
     'meta[name="twitter:image"]',
-    'meta[property="og:image:secure_url"]'
+    'link[rel="image_src"]'
   ];
   for (const sel of selectors) {
-    const val = doc.querySelector(sel)?.getAttribute('content')?.trim();
-    if (val && val.startsWith('http')) return val;
+    const el = doc.querySelector(sel);
+    const val = el?.getAttribute('content') || el?.getAttribute('href');
+    const norm = normalizeImageUrl(val, pageUrl);
+    if (norm) return norm;
+  }
+  // Fallback to first substantial content image in DOM
+  for (const img of Array.from(doc.querySelectorAll('article img, main img, img'))) {
+    const src = img.getAttribute('src') || img.getAttribute('data-src');
+    const norm = normalizeImageUrl(src, pageUrl);
+    if (norm) return norm;
   }
   return undefined;
 }
@@ -99,9 +160,14 @@ async function fetchXDirect(rawUrl: string, idPrefix: string): Promise<PapyrusDo
     replying_to?: string | null;
     replying_to_status?: string | null;
     author?: { name?: string; screen_name?: string; avatar_url?: string };
-    media?: { photos?: { url: string; altText?: string }[]; videos?: { thumbnail_url?: string }[] };
+    media?: {
+      photos?: { url: string; altText?: string }[];
+      videos?: { thumbnail_url?: string }[];
+      external?: { thumbnail_url?: string; url?: string };
+      all?: { url?: string; thumbnail_url?: string; type?: string }[];
+    };
     article?: { title?: string; preview_text?: string; cover_media?: { media_info?: { original_img_url?: string } }; content?: { blocks?: { text?: string; type?: string }[] } };
-    quote?: { text?: string; author?: { name?: string; screen_name?: string } };
+    quote?: { text?: string; author?: { name?: string; screen_name?: string }; media?: { photos?: { url: string }[] } };
   }
 
   const fetchOne = async (user: string, id: string): Promise<FxTweet> => {
@@ -182,7 +248,16 @@ async function fetchXDirect(rawUrl: string, idPrefix: string): Promise<PapyrusDo
       });
 
       if (!coverImage && tw.media?.videos?.[0]?.thumbnail_url) {
-        coverImage = tw.media.videos[0].thumbnail_url;
+        coverImage = normalizeImageUrl(tw.media.videos[0].thumbnail_url);
+      }
+      if (!coverImage && tw.media?.external?.thumbnail_url) {
+        coverImage = normalizeImageUrl(tw.media.external.thumbnail_url);
+      }
+      if (!coverImage && tw.media?.all?.[0]) {
+        coverImage = normalizeImageUrl(tw.media.all[0].thumbnail_url || tw.media.all[0].url);
+      }
+      if (!coverImage && tw.quote?.media?.photos?.[0]?.url) {
+        coverImage = normalizeImageUrl(tw.quote.media.photos[0].url);
       }
 
       if (tw.quote?.text) {
@@ -281,15 +356,20 @@ async function fetchHackerNewsDirect(rawUrl: string, idPrefix: string, workerUrl
   }
 
   // If HN links to an external essay and Worker URL is configured, fetch the essay too!
-  if (typeof item.url === 'string' && item.url.startsWith('http') && workerUrl.trim()) {
-    try {
-      const ext = await fetchViaWorker(item.url, workerUrl);
-      if (ext.paragraphs.length > 0) {
-        paragraphs = ext.paragraphs;
-        coverImage = ext.coverImage;
+  if (typeof item.url === 'string' && item.url.startsWith('http')) {
+    if (workerUrl.trim()) {
+      try {
+        const ext = await fetchViaWorker(item.url, workerUrl);
+        if (ext.paragraphs.length > 0) {
+          paragraphs = ext.paragraphs;
+          coverImage = ext.coverImage;
+        }
+      } catch {
+        // Keep HN metadata + comments even if external site blocks extraction
       }
-    } catch {
-      // Keep HN metadata + comments even if external site blocks extraction
+    }
+    if (!coverImage) {
+      coverImage = await fetchOgCoverFallback(item.url);
     }
   }
 
@@ -354,10 +434,19 @@ async function fetchRedditDirect(rawUrl: string, idPrefix: string): Promise<Papy
 
   let coverImage: string | undefined;
   const previewUrl = post.preview?.images?.[0]?.source?.url;
-  if (typeof previewUrl === 'string' && previewUrl.startsWith('http')) {
-    coverImage = previewUrl.replace(/&amp;/g, '&');
-  } else if (typeof post.url === 'string' && /\.(jpe?g|png|webp)$/i.test(post.url)) {
-    coverImage = post.url;
+  if (previewUrl) {
+    coverImage = normalizeImageUrl(previewUrl, rawUrl);
+  }
+  if (!coverImage && post.media_metadata && typeof post.media_metadata === 'object') {
+    // Reddit multi-image galleries store high-res photos under media_metadata[id].s.u
+    const firstMedia = Object.values(post.media_metadata as Record<string, { s?: { u?: string; gif?: string } }>)[0];
+    coverImage = normalizeImageUrl(firstMedia?.s?.u || firstMedia?.s?.gif, rawUrl);
+  }
+  if (!coverImage && typeof post.url === 'string' && /\.(jpe?g|png|webp)(\?.*)?$/i.test(post.url)) {
+    coverImage = normalizeImageUrl(post.url, rawUrl);
+  }
+  if (!coverImage && typeof post.url === 'string' && post.url.startsWith('http') && !post.url.includes('reddit.com')) {
+    coverImage = await fetchOgCoverFallback(post.url);
   }
 
   const paragraphs: TextParagraph[] = [];
@@ -468,7 +557,7 @@ async function fetchViaWorker(
 
     if (paragraphs.length === 0 && data.html) {
       const dom = new DOMParser().parseFromString(data.html, 'text/html');
-      if (!coverImage) coverImage = extractOgImage(dom);
+      if (!coverImage) coverImage = extractOgImage(dom, rawUrl);
       const parsed = new Readability(dom).parse();
       if (parsed?.title) title = parsed.title;
       if (parsed?.byline) author = parsed.byline;
@@ -476,6 +565,8 @@ async function fetchViaWorker(
         paragraphs = htmlToParagraphs(parsed.content, idPrefix);
       }
     }
+
+    coverImage = normalizeImageUrl(coverImage, rawUrl) || (await fetchOgCoverFallback(rawUrl));
 
     return {
       title,
@@ -491,7 +582,7 @@ async function fetchViaWorker(
   // Raw HTML response from generic proxy
   const html = await res.text();
   const dom = new DOMParser().parseFromString(html, 'text/html');
-  const coverImage = extractOgImage(dom);
+  const coverImage = extractOgImage(dom, rawUrl) || (await fetchOgCoverFallback(rawUrl));
   const parsed = new Readability(dom).parse();
   const idPrefix = `web-${Date.now()}`;
   const paragraphs = parsed?.content ? htmlToParagraphs(parsed.content, idPrefix) : [];
@@ -552,11 +643,17 @@ export async function importArticleFromUrl(
     return buildArticleDoc(idPrefix, platform, normalizedUrl, w);
   }
 
-  // Fallback without a Worker: try public CORS-friendly Jina Reader markdown endpoint ($0, no key)
-  // so Medium / Substack / blogs still work right away out of the box!
-  const jinaRes = await fetch(`https://r.jina.ai/${normalizedUrl}`, {
-    headers: { Accept: 'application/json' }
-  });
+  // Fallback without a Worker: run Jina Reader + Microlink OG cover lookup in parallel ($0, no key)
+  // so Medium / Substack / blogs reliably capture BOTH full text and 16:9 og:image hero covers!
+  const [jinaRes, ogCoverFallback] = await Promise.all([
+    fetch(`https://r.jina.ai/${normalizedUrl}`, {
+      headers: {
+        Accept: 'application/json',
+        'X-With-Images-Summary': 'true'
+      }
+    }),
+    fetchOgCoverFallback(normalizedUrl)
+  ]);
   if (!jinaRes.ok) {
     throw new Error(
       'Could not extract this webpage directly. Add your free Cloudflare Worker URL in Settings for full reliability.'
@@ -566,8 +663,30 @@ export async function importArticleFromUrl(
   const jinaData = await jinaRes.json().catch(() => null);
   const contentText: string = jinaData?.data?.content || '';
   const title: string = jinaData?.data?.title || new URL(normalizedUrl).hostname;
-  const coverMatch = contentText.match(/!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/);
-  const coverImage = jinaData?.data?.image || coverMatch?.[1];
+
+  // Prefer authentic og:image (usually crisp 16:9 hero) -> Jina image -> Jina images summary -> first content image
+  let coverImage: string | undefined =
+    ogCoverFallback || normalizeImageUrl(jinaData?.data?.image, normalizedUrl);
+
+  if (!coverImage && jinaData?.data?.images && typeof jinaData.data.images === 'object') {
+    for (const urlVal of Object.values(jinaData.data.images as Record<string, unknown>)) {
+      const candidate = normalizeImageUrl(urlVal, normalizedUrl);
+      if (candidate) {
+        coverImage = candidate;
+        break;
+      }
+    }
+  }
+  if (!coverImage) {
+    const allMdImages = contentText.matchAll(/!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/g);
+    for (const m of allMdImages) {
+      const candidate = normalizeImageUrl(m[1], normalizedUrl);
+      if (candidate) {
+        coverImage = candidate;
+        break;
+      }
+    }
+  }
 
   const paragraphs: TextParagraph[] = contentText
     .split(/\n{2,}/)

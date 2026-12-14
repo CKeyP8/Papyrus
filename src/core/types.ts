@@ -66,6 +66,14 @@ export interface AiChatMessage {
   createdAt: number;
 }
 
+/** Character offset in the original chapter. A negative paragraph denotes the chapter header. */
+export interface TextPosition {
+  paragraph: number;
+  offset: number;
+  /** Vertical distance from the viewport top to the first visible line in scrolling mode. */
+  inset?: number;
+}
+
 export interface PapyrusDocument {
   id: string;
   kind: DocumentKind;
@@ -87,6 +95,9 @@ export interface PapyrusDocument {
   currentPage: number; // 0-indexed page within chapter (EPUB) or PDF page index
   totalPages: number;
   progressPct: number;
+  position?: TextPosition;
+  /** Per-document reading mode override (defaults to 'paged' for EPUB, 'scroll' for articles). */
+  readMode?: 'paged' | 'scroll';
 
   // Content (EPUB chapters, adapted article chapter, or extracted PDF page text for search/AI/audio)
   chapters: ChapterContent[];
@@ -101,6 +112,9 @@ export interface PapyrusDocument {
   summary?: AiSummary;
   chatHistory: AiChatMessage[];
 }
+
+export type ReadingProgress = Pick<PapyrusDocument,
+  'currentChapter' | 'currentPage' | 'totalPages' | 'progressPct' | 'lastOpenedAt' | 'position' | 'readMode'>;
 
 export interface HighlightItem {
   id: string;
@@ -119,6 +133,7 @@ export interface BookmarkItem {
   docId: string;
   chapterIdx: number;
   pageIdx: number;
+  position?: TextPosition;
   label: string;
   snippet: string;
   createdAt: number;

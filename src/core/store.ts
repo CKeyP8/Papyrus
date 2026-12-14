@@ -9,7 +9,9 @@ import type {
   HighlightItem,
   PapyrusDocument,
   PlatformSource,
-  ReaderSettings
+  ReaderSettings,
+  ReadingProgress,
+  TextPosition
 } from './types';
 
 export const DEFAULT_SETTINGS: ReaderSettings = {
@@ -19,7 +21,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   lineHeight: 'balanced',
   margins: 'medium',
   brightness: 100,
-  readMode: 'scroll',
+  readMode: 'paged',
   pdfFilter: 'original',
   pdfLayout: 'single',
   pdfZoom: 1,
@@ -56,7 +58,8 @@ interface PapyrusState {
 
   addDocument: (doc: PapyrusDocument, binaryBlob?: { buffer: ArrayBuffer; mimeType: string }) => Promise<void>;
   deleteDocument: (id: string) => Promise<void>;
-  updateProgress: (id: string, chapterIdx: number, pageIdx: number, totalPages: number) => Promise<void>;
+  updateProgress: (id: string, progress: Omit<ReadingProgress, 'lastOpenedAt'>) => Promise<void>;
+  setDocumentReadMode: (id: string, readMode: 'paged' | 'scroll') => Promise<void>;
   saveSummary: (id: string, summary: AiSummary) => Promise<void>;
   appendChatMessages: (id: string, messages: AiChatMessage[]) => Promise<void>;
   clearChatHistory: (id: string) => Promise<void>;
@@ -77,7 +80,8 @@ interface PapyrusState {
     chapterIdx: number,
     pageIdx: number,
     label: string,
-    snippet: string
+    snippet: string,
+    position?: TextPosition
   ) => Promise<boolean>;
   deleteBookmark: (id: string) => Promise<void>;
 
@@ -140,9 +144,10 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
       d.id === id ? { ...d, lastOpenedAt: Date.now() } : d
     );
     const found = docs.find((d) => d.id === id);
-    if (found) {
-      storageAdapter.saveDocument(found).catch(() => {});
-    }
+    if (!found) return;
+    const { currentChapter, currentPage, totalPages, progressPct, position, readMode, lastOpenedAt } = found;
+    storageAdapter.saveProgress(id, { currentChapter, currentPage, totalPages, progressPct, position, readMode, lastOpenedAt })
+      .catch(() => get().showToast('Could not save reading progress'));
     set({
       documents: docs.sort((a, b) => b.lastOpenedAt - a.lastOpenedAt),
       activeDocId: id,
@@ -191,35 +196,39 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
     });
   },
 
-  updateProgress: async (id, chapterIdx, pageIdx, totalPages) => {
+  updateProgress: async (id, progress) => {
     const docs = get().documents;
     const target = docs.find((d) => d.id === id);
     if (!target) return;
 
-    const progressPct =
-      target.kind === 'pdf'
-        ? Math.max(1, Math.min(100, Math.round(((pageIdx + 1) / Math.max(1, totalPages)) * 100)))
-        : Math.max(
-            1,
-            Math.min(
-              100,
-              Math.round(((chapterIdx + (pageIdx + 1) / Math.max(1, totalPages)) / Math.max(1, target.chapters.length)) * 100)
-            )
-          );
+    const data = { readMode: target.readMode, ...progress, lastOpenedAt: Date.now() };
+    set({ documents: docs.map((d) => (d.id === id ? { ...d, ...data } : d)) });
+    try {
+      await storageAdapter.saveProgress(id, data);
+    } catch {
+      get().showToast('Could not save reading progress to the library');
+    }
+  },
 
-    const updated: PapyrusDocument = {
-      ...target,
-      currentChapter: chapterIdx,
-      currentPage: pageIdx,
-      totalPages: target.kind === 'pdf' ? totalPages : target.totalPages,
-      progressPct,
+  setDocumentReadMode: async (id, readMode) => {
+    const docs = get().documents;
+    const target = docs.find((d) => d.id === id);
+    if (!target) return;
+    const data: ReadingProgress = {
+      currentChapter: target.currentChapter,
+      currentPage: target.currentPage,
+      totalPages: target.totalPages,
+      progressPct: target.progressPct,
+      position: target.position,
+      readMode,
       lastOpenedAt: Date.now()
     };
-
-    set({
-      documents: docs.map((d) => (d.id === id ? updated : d))
-    });
-    await storageAdapter.saveDocument(updated);
+    set({ documents: docs.map((d) => (d.id === id ? { ...d, ...data } : d)) });
+    try {
+      await storageAdapter.saveProgress(id, data);
+    } catch {
+      get().showToast('Could not save reading mode');
+    }
   },
 
   saveSummary: async (id, summary) => {
@@ -281,9 +290,12 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
     set((s) => ({ highlights: s.highlights.filter((h) => h.id !== id) }));
   },
 
-  toggleBookmark: async (docId, chapterIdx, pageIdx, label, snippet) => {
+  toggleBookmark: async (docId, chapterIdx, pageIdx, label, snippet, position) => {
     const existing = get().bookmarks.find(
-      (b) => b.docId === docId && b.chapterIdx === chapterIdx && b.pageIdx === pageIdx
+      (b) => b.docId === docId && b.chapterIdx === chapterIdx &&
+        (b.position && position
+          ? b.position.paragraph === position.paragraph && b.position.offset === position.offset
+          : b.pageIdx === pageIdx)
     );
     if (existing) {
       await storageAdapter.deleteBookmark(existing.id);
@@ -295,6 +307,7 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
       docId,
       chapterIdx,
       pageIdx,
+      position,
       label,
       snippet,
       createdAt: Date.now()

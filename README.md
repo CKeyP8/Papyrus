@@ -12,6 +12,15 @@ A calm, offline-first personal iOS reader (PWA) for **EPUB books**, **PDF docume
 - **Multi-Provider AI (BYOK):** Switch anytime between **OpenRouter**, **Google Gemini** (free tier), **Groq** (free tier), **OpenAI**, **Anthropic**, or any **Custom OpenAI-compatible URL** for one-tap TL;DR summaries, *"Explain"* on any tapped passage, and interactive Q&A.
 - **Audio Read-Aloud:** Starts with free built-in **iOS Native Voices** (prefers Apple Enhanced/Premium voices + Screen Wake Lock), architected cleanly behind `src/platform/speech.ts` for future on-device neural voices (Kokoro-82M) and easy Expo migration.
 
+## Resume an EPUB or article
+
+Tap **Continue Reading** or open any book on your shelf. Papyrus saves each document's position on this device. It uses the passage itself to find your place when the type size or screen dimensions change. Old saved pages are approximated from the paragraph groups used by the previous version. Positions already lost in the old scrolling mode cannot be recovered.
+
+Open **Aa** to switch modes. Existing preferences carry over.
+
+- **Swipe Pages** is the default for new installations. Swipe left to advance or right to go back, including across chapters. You can also tap either edge or use the arrow buttons. Page numbers count the pages in the current chapter. The percentage estimates your progress through the whole book.
+- **Vertical Scroll** remembers where you stopped inside the chapter. The bottom slider selects a chapter.
+
 ## Install on iPhone (Add to Home Screen — $0/year)
 
 1. Open your deployed GitHub Pages URL in **Safari** on iPhone.
@@ -29,3 +38,13 @@ npx wrangler deploy
 ```
 
 Paste the resulting `https://papyrus-extractor.<you>.workers.dev` URL into **Papyrus → Settings**.
+
+## Test reading progress
+
+The browser regression test uses Google Chrome and the optional `playwright-core` package. It serves the production build locally, imports a generated EPUB in an isolated browser profile, and checks touch navigation, offline reloads and switching modes.
+
+```bash
+npm install --no-save playwright-core
+npm run build
+node --test tests/reader.browser.cjs
+```

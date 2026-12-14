@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   ChevronLeft,
@@ -31,8 +31,11 @@ import type {
   PapyrusDocument,
   PdfFilterId,
   ReadingThemeId,
+  TextPosition,
   TextParagraph
 } from '../core/types';
+import { effectiveReadMode, legacyPosition, swipeDirection } from '../core/readingPosition';
+import { useTextReader } from './useTextReader';
 import { speechEngine } from '../platform/speech';
 import { AiChatSheet } from './AiChatSheet';
 import { AudioMiniPlayer } from './AudioMiniPlayer';
@@ -53,6 +56,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
     goToLibrary,
     setLibraryTab,
     updateProgress,
+    setDocumentReadMode,
     saveSummary,
     upsertHighlight,
     deleteHighlight,
@@ -96,6 +100,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
   const [jumpReturn, setJumpReturn] = useState<{
     chapterIdx: number;
     pageIdx: number;
+    position?: TextPosition;
     label: string;
   } | null>(null);
 
@@ -104,25 +109,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
   const [audioPlaying, setAudioPlaying] = useState(false);
   const [speakingIdx, setSpeakingIdx] = useState(0);
 
-  const chapter = doc.chapters[doc.currentChapter] || doc.chapters[0];
-
-  // Dynamic reflow pagination for EPUBs & Articles in paged mode
-  const parasPerPage = useMemo(() => {
-    if (settings.fontSize >= 20 || settings.lineHeight === 'relaxed') return 3;
-    if (settings.fontSize <= 15 && settings.lineHeight === 'compact') return 6;
-    return 4;
-  }, [settings.fontSize, settings.lineHeight]);
-
-  const chapterPages = useMemo(() => {
-    if (!chapter) return [[]];
-    const pages: TextParagraph[][] = [];
-    for (let i = 0; i < chapter.paragraphs.length; i += parasPerPage) {
-      pages.push(chapter.paragraphs.slice(i, i + parasPerPage));
-    }
-    return pages.length > 0 ? pages : [[]];
-  }, [chapter, parasPerPage]);
-
-  const safeChapterPage = Math.max(0, Math.min(chapterPages.length - 1, doc.currentPage));
+  const { viewport, chapterIdx, paged, pageCount, navigate } = useTextReader(
+    doc, settings, articleTab === 'comments', summaryOpen
+  );
+  const chapter = doc.chapters[chapterIdx] || doc.chapters[0];
+  const safeChapterPage = Math.max(0, Math.min(pageCount - 1, doc.currentPage));
+  const sliderIndex = isPdf ? doc.currentPage : paged ? safeChapterPage : chapterIdx;
+  const sliderCount = isPdf ? doc.totalPages : paged ? pageCount : doc.chapters.length;
+  const sliderFill = `${100 * sliderIndex / Math.max(1, sliderCount - 1)}%`;
+  const swipe = useRef<{ x: number; y: number } | null>(null);
 
   // Flat list of speakable texts for Audio Read-Aloud
   const speakableParagraphs = useMemo(() => {
@@ -131,7 +126,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
       return (pageCh?.paragraphs || []).map((p) => p.text).filter(Boolean);
     }
     return (chapter?.paragraphs || []).map((p) => p.text).filter(Boolean);
-  }, [doc, chapter, isPdf]);
+  }, [doc.currentPage, doc.chapters, chapter, isPdf]);
 
   // Stop speech when leaving reader
   useEffect(() => {
@@ -147,6 +142,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
         if (e.key === 'Escape') setActiveSheet(null);
         return;
       }
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.key === 'ArrowRight') handleTurnPage(1);
       if (e.key === 'ArrowLeft') handleTurnPage(-1);
     };
@@ -157,68 +153,77 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
   const docBookmarks = bookmarks.filter((b) => b.docId === doc.id);
   const docHighlights = highlights.filter((h) => h.docId === doc.id);
 
-  const isBookmarked = docBookmarks.some((b) =>
-    isPdf
-      ? b.pageIdx === doc.currentPage
-      : b.chapterIdx === doc.currentChapter && b.pageIdx === safeChapterPage
-  );
+  const currentBookmark = docBookmarks.find(b => {
+    if (isPdf) return b.pageIdx === doc.currentPage;
+    if (b.chapterIdx !== chapterIdx) return false;
+    if (!b.position || !doc.position) return b.pageIdx === safeChapterPage;
+    return b.position.paragraph === doc.position.paragraph && b.position.offset === doc.position.offset;
+  });
+  const isBookmarked = Boolean(currentBookmark);
 
   const saveReturnPoint = () => {
     if (jumpReturn) return;
     setJumpReturn({
-      chapterIdx: doc.currentChapter,
-      pageIdx: isPdf ? doc.currentPage : safeChapterPage,
-      label: isPdf ? `Page ${doc.currentPage + 1}` : `${chapter?.number || 'Ch. 1'}, P.${safeChapterPage + 1}`
+      chapterIdx,
+      pageIdx: doc.currentPage,
+      position: doc.position,
+      label: isPdf ? `Page ${doc.currentPage + 1}` : chapter?.number || 'previous location'
     });
+  };
+
+  const showPdfPage = (page: number, total = doc.totalPages) => {
+    const currentPage = Math.max(0, Math.min(total - 1, page));
+    void updateProgress(doc.id, {
+      currentChapter: 0, currentPage, totalPages: total,
+      progressPct: Math.max(1, Math.round(100 * (currentPage + 1) / Math.max(1, total)))
+    });
+  };
+
+  const jumpTo = (ch: number, page: number, position?: TextPosition) => {
+    setSelectedPara(null);
+    setArticleTab('article');
+    if (isPdf) showPdfPage(page);
+    else navigate(ch, position ?? legacyPosition(page, settings));
   };
 
   const handleTurnPage = (delta: number) => {
     setSelectedPara(null);
     if (isPdf) {
-      const next = Math.max(0, Math.min(doc.totalPages - 1, doc.currentPage + delta));
-      if (next !== doc.currentPage) {
-        updateProgress(doc.id, 0, next, doc.totalPages);
-      }
+      showPdfPage(doc.currentPage + delta);
       return;
     }
-
-    if (settings.readMode === 'scroll') {
-      const nextCh = Math.max(0, Math.min(doc.chapters.length - 1, doc.currentChapter + delta));
-      if (nextCh !== doc.currentChapter) {
-        updateProgress(doc.id, nextCh, 0, 1);
-      }
-      return;
-    }
-
-    if (delta > 0) {
-      if (safeChapterPage < chapterPages.length - 1) {
-        updateProgress(doc.id, doc.currentChapter, safeChapterPage + 1, chapterPages.length);
-      } else if (doc.currentChapter < doc.chapters.length - 1) {
-        updateProgress(doc.id, doc.currentChapter + 1, 0, 1);
-        showToast(doc.chapters[doc.currentChapter + 1].number);
-      }
+    const withinChapter = paged && safeChapterPage + delta >= 0 && safeChapterPage + delta < pageCount;
+    const nextChapter = chapterIdx + delta;
+    if (!withinChapter && (nextChapter < 0 || nextChapter >= doc.chapters.length)) return;
+    if (withinChapter) {
+      navigate(chapterIdx, { page: safeChapterPage + delta });
     } else {
-      if (safeChapterPage > 0) {
-        updateProgress(doc.id, doc.currentChapter, safeChapterPage - 1, chapterPages.length);
-      } else if (doc.currentChapter > 0) {
-        updateProgress(doc.id, doc.currentChapter - 1, 0, 1);
-      }
+      navigate(nextChapter, paged && delta < 0 ? { page: Infinity } : undefined);
+    }
+    if (paged && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      viewport.current?.animate(
+        [{ transform: `translateX(${delta * 28}px)`, opacity: 0.6 }, { transform: 'translateX(0)', opacity: 1 }],
+        { duration: 160, easing: 'ease-out' }
+      );
     }
   };
 
   const handleToggleBookmark = async () => {
+    if (currentBookmark) {
+      await deleteBookmark(currentBookmark.id);
+      showToast('Bookmark removed');
+      return;
+    }
     const label = isPdf
       ? `Page ${doc.currentPage + 1}`
-      : `${chapter?.number || 'Section'} · P.${safeChapterPage + 1}`;
+      : `${chapter?.number || 'Section'} · ${paged ? 'P.' + (safeChapterPage + 1) : doc.progressPct + '%'}`;
+    const at = doc.position;
     const snippet = isPdf
-      ? (doc.chapters[doc.currentPage]?.paragraphs[0]?.text || doc.title).slice(0, 90)
-      : (chapterPages[safeChapterPage]?.[0]?.text || chapter?.title || doc.title).slice(0, 90);
+      ? doc.chapters[doc.currentPage]?.paragraphs[0]?.text
+      : chapter?.paragraphs[at?.paragraph ?? 0]?.text.slice(at?.offset ?? 0);
     const added = await toggleBookmark(
-      doc.id,
-      isPdf ? 0 : doc.currentChapter,
-      isPdf ? doc.currentPage : safeChapterPage,
-      label,
-      snippet
+      doc.id, isPdf ? 0 : chapterIdx, doc.currentPage, label,
+      (snippet || chapter?.title || doc.title).slice(0, 90), at
     );
     showToast(added ? `Bookmarked · ${label}` : 'Bookmark removed');
   };
@@ -255,16 +260,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
       return;
     }
     setAudioOpen(true);
+    const paragraphs = chapter.paragraphs.filter(p => p.text);
     speechEngine.start(
       speakableParagraphs,
-      0,
+      isPdf ? 0 : Math.max(0, paragraphs.indexOf(chapter.paragraphs[doc.position?.paragraph ?? 0])),
       settings.speechRate,
       settings.preferredVoiceURI,
       {
         onParagraphChange: (idx) => {
+          const paragraph = chapter.paragraphs.indexOf(paragraphs[idx]);
           setSpeakingIdx(idx);
-          const el = document.getElementById(`para-idx-${idx}`);
-          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          if (!isPdf && paragraph >= 0) navigate(chapterIdx, { paragraph, offset: 0 });
         },
         onStateChange: (playing) => setAudioPlaying(playing),
         onFinish: () => {
@@ -310,13 +316,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
   const searchMatches = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (q.length < 2) return [];
-    const results: { chapterIdx: number; pageIdx: number; label: string; paraId: string; text: string }[] = [];
+    const results: { chapterIdx: number; pageIdx: number; position: TextPosition; label: string; paraId: string; text: string }[] = [];
     doc.chapters.forEach((ch, cIdx) => {
-      ch.paragraphs.forEach((p) => {
+      ch.paragraphs.forEach((p, paragraph) => {
         if (p.text.toLowerCase().includes(q)) {
           results.push({
             chapterIdx: isPdf ? 0 : cIdx,
             pageIdx: isPdf ? cIdx : 0,
+            position: { paragraph, offset: p.text.toLowerCase().indexOf(q) },
             label: isPdf ? `Page ${cIdx + 1}` : `${ch.number} · ${ch.title}`,
             paraId: p.id,
             text: p.text
@@ -325,7 +332,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
       });
     });
     return results.slice(0, 50);
-  }, [doc, searchQuery, isPdf]);
+  }, [doc.chapters, searchQuery, isPdf]);
 
   const activeVoiceLabel = useMemo(() => {
     const all = speechEngine.getAvailableVoices();
@@ -342,16 +349,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
   const renderParagraphBlock = (p: TextParagraph, idx: number, chIdx: number) => {
     const hl = docHighlights.find((h) => h.paraId === p.id);
     const isSelected = selectedPara?.paraId === p.id;
-    const isSpeaking = audioOpen && audioPlaying && speakingIdx === idx;
+    const isSpeaking = audioOpen && audioPlaying && speakableParagraphs[speakingIdx] === p.text;
+    if (!isArticle && idx === 0 && p.isHeading && p.text === chapter.title) return null;
 
     if (p.imageUrl) {
       return (
-        <figure key={p.id} className="my-5">
+        <figure key={p.id} data-paragraph={idx} className="my-5 break-inside-avoid">
           <img
             src={p.imageUrl}
             alt={p.imageCaption || ''}
+            referrerPolicy="no-referrer"
             className="w-full rounded-xl object-contain max-h-[420px] mx-auto"
-            loading="lazy"
+            loading={paged ? 'eager' : 'lazy'}
           />
           {p.imageCaption && (
             <figcaption className="text-xs text-center mt-1.5 font-ios-sans" style={{ color: theme.muted }}>
@@ -363,9 +372,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
     }
 
     return (
-      <div key={p.id} id={`para-idx-${idx}`} className="relative mb-4">
+      <div key={p.id} data-paragraph={idx} className="relative mb-4">
         <p
           onClick={(e) => {
+            if (!chromeVisible && !selectedPara) return;
             e.stopPropagation();
             if (isSelected) setSelectedPara(null);
             else setSelectedPara({ chapterIdx: chIdx, paraId: p.id, text: p.text });
@@ -382,7 +392,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
             outlineOffset: isSelected ? 3 : undefined
           }}
         >
-          <span className={hl ? `hl-${hl.color}` : ''}>{p.text}</span>
+          <span data-text className={hl ? `hl-${hl.color}` : ''}>{p.text}</span>
           {hl?.note && (
             <span
               className="inline-flex items-center align-middle ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-ios-sans font-semibold"
@@ -397,7 +407,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
         {isSelected && (
           <div
             onClick={(e) => e.stopPropagation()}
-            className="anim-pop absolute -top-[50px] left-1/2 -translate-x-1/2 z-40 rounded-2xl px-2.5 py-1.5 flex items-center gap-2 shadow-xl whitespace-nowrap font-ios-sans"
+            className="fixed top-[calc(max(env(safe-area-inset-top),10px)+60px)] left-1/2 -translate-x-1/2 z-40 rounded-2xl px-2.5 py-1.5 flex items-center gap-2 shadow-xl whitespace-nowrap font-ios-sans"
             style={{ background: '#1C1C1E', color: '#fff', border: '1px solid rgba(255,255,255,0.14)' }}
           >
             {(['yellow', 'green', 'blue', 'pink'] as HighlightColor[]).map((c) => {
@@ -623,10 +633,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
           pdfCropMargins={settings.pdfCropMargins}
           onTotalPagesLoaded={(total) => {
             if (total !== doc.totalPages) {
-              updateProgress(doc.id, 0, doc.currentPage, total);
+              showPdfPage(doc.currentPage, total);
             }
           }}
           onPageTurn={handleTurnPage}
+          onVisiblePageChange={(pageIdx) => showPdfPage(pageIdx, doc.totalPages)}
           onToggleChrome={() => setChromeVisible((v) => !v)}
           onCycleZoom={() => {
             const next = settings.pdfZoom === 1 ? 1.25 : settings.pdfZoom === 1.25 ? 1.5 : 1;
@@ -636,7 +647,24 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
         />
       ) : (
         <div
-          className="flex-1 overflow-y-auto no-scrollbar relative"
+          className="reader-body relative flex-1 min-h-0 mx-auto w-full max-w-2xl"
+          style={{ paddingInline: padX }}
+          onTouchStart={e => {
+            const touch = e.touches[0];
+            swipe.current = paged && e.touches.length === 1 &&
+              !(e.target as Element).closest('button, input, a, textarea') &&
+              !window.getSelection()?.toString()
+              ? { x: touch.clientX, y: touch.clientY } : null;
+          }}
+          onTouchCancel={() => { swipe.current = null; }}
+          onTouchEnd={e => {
+            const start = swipe.current;
+            swipe.current = null;
+            if (!start || e.touches.length || !paged || window.getSelection()?.toString()) return;
+            const end = e.changedTouches[0];
+            const delta = swipeDirection(end.clientX - start.x, end.clientY - start.y);
+            if (delta) handleTurnPage(delta);
+          }}
           onClick={() => {
             if (selectedPara) {
               setSelectedPara(null);
@@ -646,7 +674,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
           }}
         >
           {/* Optional Margin Tap Zones in Paged Mode */}
-          {settings.readMode === 'paged' && (
+          {paged && (
             <>
               <div
                 onClick={(e) => {
@@ -666,9 +694,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
           )}
 
           <div
-            className={`max-w-2xl mx-auto pt-20 pb-36 ${fontCls}`}
-            style={{ paddingLeft: padX, paddingRight: padX }}
+            ref={viewport}
+            className={`text-viewport no-scrollbar h-full ${paged ? 'is-paged' : 'overflow-y-auto'}`}
           >
+          <div className={`text-flow ${fontCls}`}>
             {/* Article Hero Cover & Metadata */}
             {isArticle && (
               <div className="mb-5 font-ios-sans">
@@ -677,6 +706,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                     <img
                       src={doc.coverImage}
                       alt={doc.title}
+                      referrerPolicy="no-referrer"
                       className="w-full h-52 object-cover"
                     />
                     <span
@@ -830,8 +860,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
             )}
 
             {/* EPUB Chapter Header */}
-            {!isArticle && chapter && (settings.readMode === 'scroll' || safeChapterPage === 0) && (
-              <div className="mb-6 pt-1">
+            {!isArticle && chapter && (
+              <div className="mb-6 pt-1 break-inside-avoid">
                 <div
                   className="text-[11px] uppercase tracking-[0.16em] font-ios-sans font-semibold"
                   style={{ color: theme.muted }}
@@ -878,13 +908,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
               </div>
             ) : (
               <div>
-                {(settings.readMode === 'paged'
-                  ? chapterPages[safeChapterPage] || []
-                  : chapter?.paragraphs || []
-                ).map((p, idx) => renderParagraphBlock(p, idx, doc.currentChapter))}
+                {chapter?.paragraphs.map((p, idx) => renderParagraphBlock(p, idx, chapterIdx))}
 
                 {/* Next Chapter Footer Button in Scroll Mode */}
-                {!isArticle && settings.readMode === 'scroll' && doc.currentChapter < doc.chapters.length - 1 && (
+                {!isArticle && !paged && chapterIdx < doc.chapters.length - 1 && (
                   <div className="pt-6 pb-4 flex justify-center font-ios-sans">
                     <button
                       type="button"
@@ -895,34 +922,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                       className="px-5 py-2.5 rounded-full text-xs font-semibold cursor-pointer"
                       style={{ background: theme.surface, color: theme.accent, border: `1px solid ${theme.border}` }}
                     >
-                      Next: {doc.chapters[doc.currentChapter + 1].title} →
+                      Next: {doc.chapters[chapterIdx + 1].title} →
                     </button>
                   </div>
                 )}
               </div>
             )}
           </div>
-        </div>
-      )}
-
-      {/* Jump-Return Pill */}
-      {jumpReturn && !audioOpen && (
-        <div
-          className="fixed left-1/2 -translate-x-1/2 z-30"
-          style={{ bottom: 'calc(max(env(safe-area-inset-bottom), 14px) + 84px)' }}
-        >
-          <button
-            type="button"
-            onClick={() => {
-              updateProgress(doc.id, jumpReturn.chapterIdx, jumpReturn.pageIdx, doc.totalPages);
-              setJumpReturn(null);
-              showToast('Returned to previous location');
-            }}
-            className="px-4 py-1.5 rounded-full text-xs font-semibold shadow-lg cursor-pointer"
-            style={{ background: chromeTheme.text, color: chromeTheme.dark ? '#1C1C1E' : '#FFFFFF' }}
-          >
-            ↩ Back to {jumpReturn.label}
-          </button>
+          </div>
         </div>
       )}
 
@@ -963,16 +970,28 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
           }}
         >
           <div className="flex items-center justify-between text-[11px] mb-1.5">
-            <span className="font-medium truncate max-w-[65%]" style={{ color: chromeTheme.text }}>
-              {isPdf
-                ? `${doc.title}`
-                : `${chapter?.number || ''} · ${chapter?.title || doc.title}`}
-            </span>
+            {jumpReturn ? (
+              <button
+                type="button"
+                className="font-semibold truncate max-w-[55%] cursor-pointer"
+                style={{ color: chromeTheme.accent }}
+                onClick={() => {
+                  jumpTo(jumpReturn.chapterIdx, jumpReturn.pageIdx, jumpReturn.position);
+                  setJumpReturn(null);
+                }}
+              >
+                ↩ Back to {jumpReturn.label}
+              </button>
+            ) : (
+              <span className="font-medium truncate max-w-[55%]" style={{ color: chromeTheme.text }}>
+                {isPdf ? doc.title : `${chapter?.number || ''} · ${chapter?.title || doc.title}`}
+              </span>
+            )}
             <span className="tabular-nums shrink-0" style={{ color: chromeTheme.muted }}>
               {isPdf
                 ? `Page ${doc.currentPage + 1}/${doc.totalPages} · ${doc.progressPct}%`
-                : settings.readMode === 'paged'
-                  ? `P.${safeChapterPage + 1}/${chapterPages.length} · ${doc.progressPct}%`
+                : paged
+                  ? `Page ${safeChapterPage + 1}/${pageCount} · ${doc.progressPct}%`
                   : `${doc.progressPct}%`}
             </span>
           </div>
@@ -980,6 +999,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
           <div className="flex items-center gap-2.5">
             <button
               type="button"
+              aria-label={isPdf || paged ? "Previous page" : "Previous chapter"}
               onClick={() => handleTurnPage(-1)}
               className="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer"
               style={{ background: chromeTheme.surface, color: chromeTheme.text }}
@@ -988,31 +1008,29 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
             </button>
             <input
               type="range"
+              aria-label={isPdf || paged ? "Page" : "Chapter"}
               min={1}
-              max={Math.max(1, isPdf ? doc.totalPages : settings.readMode === 'paged' ? chapterPages.length : doc.chapters.length)}
-              value={
-                isPdf
-                  ? doc.currentPage + 1
-                  : settings.readMode === 'paged'
-                    ? safeChapterPage + 1
-                    : doc.currentChapter + 1
-              }
+              max={Math.max(1, sliderCount)}
+              value={sliderIndex + 1}
               onChange={(e) => {
                 saveReturnPoint();
                 const val = Number(e.target.value) - 1;
                 if (isPdf) {
-                  updateProgress(doc.id, 0, val, doc.totalPages);
-                } else if (settings.readMode === 'paged') {
-                  updateProgress(doc.id, doc.currentChapter, val, chapterPages.length);
+                  showPdfPage(val);
+                } else if (paged) {
+                  navigate(chapterIdx, { page: val });
                 } else {
-                  updateProgress(doc.id, val, 0, 1);
+                  navigate(val);
                 }
               }}
               className="ios-slider flex-1"
-              style={{ background: chromeTheme.dark ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.12)' }}
+              style={{
+                background: `linear-gradient(to right, ${chromeTheme.accent} ${sliderFill}, ${chromeTheme.border} ${sliderFill})`
+              }}
             />
             <button
               type="button"
+              aria-label={isPdf || paged ? "Next page" : "Next chapter"}
               onClick={() => handleTurnPage(1)}
               className="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer"
               style={{ background: chromeTheme.surface, color: chromeTheme.text }}
@@ -1199,26 +1217,39 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                   </>
                 ) : (
                   <>
-                    {/* EPUB / Article Mode */}
-                    <div
-                      className="rounded-2xl p-1 grid grid-cols-2 gap-1"
-                      style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
-                    >
-                      {(['scroll', 'paged'] as const).map((m) => (
-                        <button
-                          key={m}
-                          type="button"
-                          onClick={() => updateSettings({ readMode: m })}
-                          className="py-2 rounded-xl text-xs font-semibold cursor-pointer"
-                          style={{
-                            background: settings.readMode === m ? chromeTheme.accent : 'transparent',
-                            color: settings.readMode === m ? '#fff' : chromeTheme.text
-                          }}
-                        >
-                          {m === 'scroll' ? 'Vertical Scroll' : 'Paginated'}
-                        </button>
-                      ))}
-                    </div>
+                    {/* EPUB / Article Mode (EPUB defaults to Swipe Pages, Articles default to Long Read; switchable anytime) */}
+                    {(() => {
+                      const activeMode = effectiveReadMode(doc);
+                      return (
+                        <>
+                          <div
+                            className="rounded-2xl p-1 grid grid-cols-2 gap-1"
+                            style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                          >
+                            {(['scroll', 'paged'] as const).map((m) => (
+                              <button
+                                key={m}
+                                type="button"
+                                onClick={() => setDocumentReadMode(doc.id, m)}
+                                className="py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                                style={{
+                                  background: activeMode === m ? chromeTheme.accent : 'transparent',
+                                  color: activeMode === m ? '#fff' : chromeTheme.text
+                                }}
+                              >
+                                {m === 'scroll' ? 'Long Read' : 'Swipe Pages'}
+                              </button>
+                            ))}
+                          </div>
+
+                          <p className="px-1 text-xs" style={{ color: chromeTheme.muted }}>
+                            {activeMode === 'paged'
+                              ? 'Swipe left to turn a page or right to go back. You can also tap either edge.'
+                              : 'Scroll continuously through the text. Switch to Swipe Pages anytime while keeping your spot.'}
+                          </p>
+                        </>
+                      );
+                    })()}
 
                     {/* Themes */}
                     <div className="grid grid-cols-4 gap-2">
@@ -1396,7 +1427,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                               type="button"
                               onClick={() => {
                                 saveReturnPoint();
-                                updateProgress(doc.id, 0, idx, doc.totalPages);
+                                showPdfPage(idx);
                                 setActiveSheet(null);
                               }}
                               className="rounded-xl p-3 text-left cursor-pointer"
@@ -1425,7 +1456,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                           type="button"
                           onClick={() => {
                             saveReturnPoint();
-                            updateProgress(doc.id, idx, 0, 1);
+                            jumpTo(idx, 0);
                             setActiveSheet(null);
                           }}
                           className="w-full text-left px-3.5 py-3 rounded-2xl flex items-center justify-between gap-2 cursor-pointer"
@@ -1466,7 +1497,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                           key={bm.id}
                           onClick={() => {
                             saveReturnPoint();
-                            updateProgress(doc.id, bm.chapterIdx, bm.pageIdx, doc.totalPages);
+                            jumpTo(bm.chapterIdx, bm.pageIdx, bm.position);
                             setActiveSheet(null);
                           }}
                           className="rounded-2xl p-3.5 flex items-start justify-between gap-2 cursor-pointer"
@@ -1508,7 +1539,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                           key={hl.id}
                           onClick={() => {
                             saveReturnPoint();
-                            updateProgress(doc.id, hl.chapterIdx, hl.pageIdx, doc.totalPages);
+                            const paragraph = doc.chapters[hl.chapterIdx]?.paragraphs.findIndex(p => p.id === hl.paraId);
+                            jumpTo(hl.chapterIdx, hl.pageIdx, paragraph >= 0 ? { paragraph, offset: 0 } : undefined);
                             setActiveSheet(null);
                           }}
                           className="rounded-2xl p-3.5 cursor-pointer"
@@ -1578,7 +1610,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                         type="button"
                         onClick={() => {
                           saveReturnPoint();
-                          updateProgress(doc.id, m.chapterIdx, m.pageIdx, doc.totalPages);
+                          jumpTo(m.chapterIdx, m.pageIdx, m.position);
                           setActiveSheet(null);
                         }}
                         className="w-full text-left rounded-2xl p-3 cursor-pointer"

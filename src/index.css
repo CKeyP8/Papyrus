@@ -47,6 +47,36 @@ body,
 }
 
 /* Reading Typography */
+.reader-body {
+  margin-top: calc(max(env(safe-area-inset-top), 10px) + 66px);
+  margin-bottom: calc(max(env(safe-area-inset-bottom), 14px) + 88px);
+}
+.text-viewport {
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  container-type: size;
+}
+.text-flow {
+  display: flow-root;
+}
+.text-viewport.is-paged {
+  overflow: hidden;
+  touch-action: pan-y;
+}
+.is-paged .text-flow {
+  height: 100%;
+  column-count: 1;
+  column-gap: 32px;
+  column-fill: auto;
+}
+.is-paged figure img {
+  max-height: min(420px, 80cqh);
+}
+.text-flow p {
+  orphans: 2;
+  widows: 2;
+}
 .font-ios-serif {
   font-family: "New York", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
 }
@@ -86,7 +116,6 @@ body,
   background: rgba(10, 132, 255, 0.14);
   box-shadow: -3px 0 0 0 #0a84ff;
   border-radius: 6px;
-  padding: 6px 8px;
   transition: background-color 0.22s ease;
 }
 

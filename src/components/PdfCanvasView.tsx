@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
+import { swipeDirection } from '../core/readingPosition';
 import { pdfjsLib } from '../platform/pdfParser';
 import { storageAdapter } from '../platform/storage';
 import { PDF_FILTERS } from '../core/themes';
@@ -14,6 +15,7 @@ interface PdfCanvasViewProps {
   pdfCropMargins: boolean;
   onTotalPagesLoaded: (total: number) => void;
   onPageTurn: (delta: number) => void;
+  onVisiblePageChange?: (pageIdx: number) => void;
   onToggleChrome: () => void;
   onCycleZoom: () => void;
 }
@@ -42,7 +44,6 @@ const PdfSinglePageCanvas: React.FC<{
         if (cancelled) return;
         const containerWidth = containerRef.current?.clientWidth || Math.min(window.innerWidth - 24, 680);
         const baseVp = page.getViewport({ scale: 1 });
-        // Auto-crop zooms the page slightly (~16%) inside an overflow-hidden wrapper to trim blank margins
         const cropBoost = cropMargins ? 1.16 : 1;
         const fitScale = (containerWidth / Math.max(1, baseVp.width)) * zoom * cropBoost;
         const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
@@ -120,6 +121,70 @@ const PdfSinglePageCanvas: React.FC<{
   );
 };
 
+/**
+ * Lazy-mounted page slot for unlimited PDF scroll mode.
+ * Only allocates a canvas while near the viewport so 500+ page PDFs stay fast on iPhone Safari.
+ */
+const LazyPdfScrollSlot: React.FC<{
+  pdf: PDFDocumentProxy;
+  pageNumber: number;
+  aspectRatio: number;
+  zoom: number;
+  cropMargins: boolean;
+  cssFilter: string;
+  mutedColor: string;
+  onDoubleTap: () => void;
+}> = ({ pdf, pageNumber, aspectRatio, zoom, cropMargins, cssFilter, mutedColor, onDoubleTap }) => {
+  const slotRef = useRef<HTMLDivElement | null>(null);
+  const [nearViewport, setNearViewport] = useState(pageNumber <= 3);
+
+  useEffect(() => {
+    const el = slotRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setNearViewport(true);
+      return;
+    }
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]) setNearViewport(entries[0].isIntersecting);
+      },
+      { rootMargin: '900px 0px' }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+
+  return (
+    <div
+      ref={slotRef}
+      id={`pdf-scroll-page-${pageNumber - 1}`}
+      data-pdf-page={pageNumber - 1}
+      className="max-w-3xl mx-auto"
+    >
+      {nearViewport ? (
+        <PdfSinglePageCanvas
+          pdf={pdf}
+          pageNumber={pageNumber}
+          zoom={zoom}
+          cropMargins={cropMargins}
+          cssFilter={cssFilter}
+          onDoubleTap={onDoubleTap}
+        />
+      ) : (
+        <div
+          className="w-full rounded-md bg-black/5 flex items-center justify-center text-xs"
+          style={{ aspectRatio: String(aspectRatio), color: mutedColor }}
+        >
+          Page {pageNumber}
+        </div>
+      )}
+      <div className="text-center text-[11px] mt-1.5" style={{ color: mutedColor }}>
+        Page {pageNumber} of {pdf.numPages}
+      </div>
+    </div>
+  );
+};
+
 export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
   docId,
   currentPage,
@@ -129,16 +194,23 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
   pdfCropMargins,
   onTotalPagesLoaded,
   onPageTurn,
+  onVisiblePageChange,
   onToggleChrome,
   onCycleZoom
 }) => {
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
+  const [pageAspect, setPageAspect] = useState(0.75);
   const [error, setError] = useState<string | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const lastReportedPageRef = useRef(currentPage);
+  const restoredScrollDocRef = useRef<string | null>(null);
+  const swipeRef = useRef<{ x: number; y: number } | null>(null);
   const pf = PDF_FILTERS[pdfFilter];
 
   useEffect(() => {
     let mounted = true;
     let loadedDoc: PDFDocumentProxy | null = null;
+    restoredScrollDocRef.current = null;
 
     async function load() {
       setError(null);
@@ -155,6 +227,15 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
           loadedDoc.destroy();
           return;
         }
+        try {
+          const p1 = await loadedDoc.getPage(1);
+          const vp = p1.getViewport({ scale: 1 });
+          if (vp.width > 0 && vp.height > 0 && mounted) {
+            setPageAspect(vp.width / vp.height);
+          }
+        } catch {
+          // keep default 0.75 aspect ratio
+        }
         setPdf(loadedDoc);
         onTotalPagesLoaded(loadedDoc.numPages);
       } catch (err) {
@@ -170,6 +251,67 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
       loadedDoc?.destroy();
     };
   }, [docId]);
+
+  // Restore saved page in scroll mode (and jump when bottom scrubber moves currentPage externally)
+  useEffect(() => {
+    if (!pdf || pdfLayout !== 'scroll') return;
+    if (
+      restoredScrollDocRef.current === docId &&
+      lastReportedPageRef.current === currentPage
+    ) {
+      return;
+    }
+    restoredScrollDocRef.current = docId;
+    lastReportedPageRef.current = currentPage;
+    const target = document.getElementById(`pdf-scroll-page-${currentPage}`);
+    if (target) {
+      target.scrollIntoView({ behavior: 'auto', block: 'start' });
+    }
+  }, [pdf, pdfLayout, docId, currentPage]);
+
+  // Track visible page while scrolling so closing/exiting resumes on the exact PDF page!
+  useEffect(() => {
+    if (!pdf || pdfLayout !== 'scroll' || !onVisiblePageChange) return;
+    const scroller = scrollContainerRef.current;
+    if (!scroller) return;
+
+    let timer: number | undefined;
+    const captureVisible = () => {
+      timer = undefined;
+      const box = scroller.getBoundingClientRect();
+      const midY = box.top + box.height * 0.35;
+      const slots = scroller.querySelectorAll<HTMLElement>('[data-pdf-page]');
+      let found = lastReportedPageRef.current;
+      for (const el of slots) {
+        const rect = el.getBoundingClientRect();
+        if (rect.bottom >= midY) {
+          found = Number(el.dataset.pdfPage);
+          break;
+        }
+      }
+      if (found !== lastReportedPageRef.current) {
+        lastReportedPageRef.current = found;
+        onVisiblePageChange(found);
+      }
+    };
+
+    const onScroll = () => {
+      if (timer === undefined) timer = window.setTimeout(captureVisible, 160);
+    };
+    const onHidden = () => {
+      if (document.hidden) captureVisible();
+    };
+
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener('pagehide', captureVisible);
+    return () => {
+      window.clearTimeout(timer);
+      scroller.removeEventListener('scroll', onScroll);
+      document.removeEventListener('visibilitychange', onHidden);
+      window.removeEventListener('pagehide', captureVisible);
+    };
+  }, [pdf, pdfLayout, onVisiblePageChange]);
 
   if (error) {
     return (
@@ -190,33 +332,26 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
   }
 
   if (pdfLayout === 'scroll') {
-    const pagesToShow = Math.min(pdf.numPages, 40);
     return (
       <div
+        ref={scrollContainerRef}
         className="flex-1 overflow-y-auto pt-20 pb-32 space-y-4"
         style={{ paddingLeft: pdfCropMargins ? 6 : 14, paddingRight: pdfCropMargins ? 6 : 14 }}
         onClick={onToggleChrome}
       >
-        {Array.from({ length: pagesToShow }, (_, idx) => (
-          <div key={idx} id={`pdf-scroll-page-${idx}`} className="max-w-3xl mx-auto">
-            <PdfSinglePageCanvas
-              pdf={pdf}
-              pageNumber={idx + 1}
-              zoom={pdfZoom}
-              cropMargins={pdfCropMargins}
-              cssFilter={pf.cssFilter}
-              onDoubleTap={onCycleZoom}
-            />
-            <div className="text-center text-[11px] mt-1.5" style={{ color: pf.muted }}>
-              Page {idx + 1} of {pdf.numPages}
-            </div>
-          </div>
+        {Array.from({ length: pdf.numPages }, (_, idx) => (
+          <LazyPdfScrollSlot
+            key={idx}
+            pdf={pdf}
+            pageNumber={idx + 1}
+            aspectRatio={pageAspect}
+            zoom={pdfZoom}
+            cropMargins={pdfCropMargins}
+            cssFilter={pf.cssFilter}
+            mutedColor={pf.muted}
+            onDoubleTap={onCycleZoom}
+          />
         ))}
-        {pdf.numPages > pagesToShow && (
-          <div className="text-center text-xs py-4" style={{ color: pf.muted }}>
-            Switch to Single Page mode or use the bottom scrubber to jump past page {pagesToShow}.
-          </div>
-        )}
       </div>
     );
   }
@@ -224,7 +359,27 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
   const safePageNum = Math.max(1, Math.min(pdf.numPages, currentPage + 1));
 
   return (
-    <div className="flex-1 relative overflow-hidden flex flex-col" onClick={onToggleChrome}>
+    <div
+      className="flex-1 relative overflow-hidden flex flex-col"
+      onClick={onToggleChrome}
+      onTouchStart={(e) => {
+        if (pdfZoom <= 1.02 && e.touches.length === 1) {
+          swipeRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+        } else {
+          swipeRef.current = null;
+        }
+      }}
+      onTouchEnd={(e) => {
+        const start = swipeRef.current;
+        swipeRef.current = null;
+        if (!start || e.changedTouches.length !== 1) return;
+        const dir = swipeDirection(
+          e.changedTouches[0].clientX - start.x,
+          e.changedTouches[0].clientY - start.y
+        );
+        if (dir) onPageTurn(dir);
+      }}
+    >
       {/* Left / Right Invisible Page-Turn Zones */}
       <button
         type="button"

@@ -271,7 +271,7 @@ export async function parseEpubFile(file: File): Promise<PapyrusDocument> {
     currentChapter: 0,
     currentPage: 0,
     totalPages: chapters.length,
-    progressPct: 1,
+    progressPct: 0,
     chapters,
     chatHistory: []
   };

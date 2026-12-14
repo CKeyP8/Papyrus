@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { BookmarkItem, HighlightItem, PapyrusDocument, ReaderSettings } from '../core/types';
+import type { BookmarkItem, HighlightItem, PapyrusDocument, ReaderSettings, ReadingProgress } from '../core/types';
 
 interface PapyrusDB extends DBSchema {
   documents: {
@@ -51,14 +51,47 @@ function getDb() {
   return dbPromise;
 }
 
-/**
- * Platform Storage Adapter (IndexedDB for PWA; swap cleanly to expo-sqlite + expo-file-system for native Expo).
- */
+const progressKey = (id: string) => `papyrus:progress:${id}`;
+
+// WebKit can suspend the app before an IndexedDB transaction commits. Keep just
+// the pending position synchronously until that write finishes.
+function pendingPosition(key: string): ReadingProgress | null {
+  try {
+    return JSON.parse(localStorage.getItem(key) || 'null');
+  } catch {
+    return null;
+  }
+}
+
+function clearPending(key: string, value?: string) {
+  try {
+    if (!value || localStorage.getItem(key) === value) localStorage.removeItem(key);
+  } catch {
+    // Local storage can be disabled independently of IndexedDB.
+  }
+}
+
 export const storageAdapter = {
   async loadAllDocuments(): Promise<PapyrusDocument[]> {
     const db = await getDb();
     const docs = await db.getAll('documents');
-    return docs.sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
+    const merged = await Promise.all(docs.map(async doc => {
+      const key = progressKey(doc.id);
+      const saved = (await db.get('meta', key))?.data as ReadingProgress | undefined;
+      const pending = pendingPosition(key);
+      const latest = pending && (!saved || pending.lastOpenedAt >= saved.lastOpenedAt) ? pending : saved;
+      return latest && latest.lastOpenedAt >= doc.lastOpenedAt ? { ...doc, ...latest } : doc;
+    }));
+    return merged.sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
+  },
+
+  async saveProgress(id: string, data: ReadingProgress): Promise<void> {
+    const key = progressKey(id);
+    const value = JSON.stringify(data);
+    try { localStorage.setItem(key, value); } catch { /* IndexedDB is the primary store. */ }
+    const db = await getDb();
+    await db.put('meta', { key, data });
+    clearPending(key, value);
   },
 
   async saveDocument(doc: PapyrusDocument): Promise<void> {
@@ -70,6 +103,8 @@ export const storageAdapter = {
     const db = await getDb();
     await db.delete('documents', id);
     await db.delete('blobs', id);
+    await db.delete('meta', progressKey(id));
+    clearPending(progressKey(id));
   },
 
   async saveBinaryBlob(id: string, buffer: ArrayBuffer, mimeType: string): Promise<void> {

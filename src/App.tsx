@@ -79,7 +79,7 @@ export function App() {
   return (
     <div className="h-full w-full relative overflow-hidden">
       {view === 'reader' && activeDoc ? (
-        <ReaderView doc={activeDoc} />
+        <ReaderView key={activeDoc.id} doc={activeDoc} />
       ) : (
         <LibraryView
           onOpenAdd={() => {
