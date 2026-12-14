@@ -227,7 +227,7 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
       progressPct: target.progressPct,
       position: target.position,
       readMode,
-      lastOpenedAt: Date.now()
+      lastOpenedAt: Math.max(Date.now(), (target.lastOpenedAt || 0) + 1)
     };
     set({ documents: docs.map((d) => (d.id === id ? { ...d, ...data } : d)) });
     try {

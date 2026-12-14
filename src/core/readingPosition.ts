@@ -16,6 +16,6 @@ export function legacyPosition(page: number, settings: ReaderSettings): TextPosi
 }
 
 export function swipeDirection(x: number, y: number) {
-  if (Math.abs(x) < 45 || Math.abs(x) < Math.abs(y) * 1.5) return 0;
+  if (Math.abs(x) < 36 || Math.abs(x) < Math.abs(y) * 1.15) return 0;
   return x < 0 ? 1 : -1;
 }

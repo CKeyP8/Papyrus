@@ -112,10 +112,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
   const [audioPlaying, setAudioPlaying] = useState(false);
   const [speakingIdx, setSpeakingIdx] = useState(0);
 
-  const { viewport, chapterIdx, paged, pageCount, starts, fraction, navigate, seekRatio, capture } =
-    useTextReader(doc, settings, articleTab === 'comments', summaryOpen);
+  const {
+    viewport,
+    chapterIdx,
+    paged,
+    pageCount,
+    currentPage: textCurrentPage,
+    starts,
+    fraction,
+    navigate,
+    seekRatio,
+    capture
+  } = useTextReader(doc, settings, articleTab === 'comments', summaryOpen);
   const chapter = doc.chapters[chapterIdx] || doc.chapters[0];
-  const bookPage = Math.max(0, Math.min(pageCount - 1, doc.currentPage));
+  const bookPage = Math.max(0, Math.min(pageCount - 1, textCurrentPage));
   const sliderIndex = isPdf ? doc.currentPage : Math.round(10000 * fraction);
   const sliderCount = isPdf ? doc.totalPages : 10001;
   const sliderFill = `${(100 * sliderIndex) / Math.max(1, sliderCount - 1)}%`;
@@ -225,7 +235,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
       return;
     }
     const page = bookPage + delta;
-    if (page >= 0 && page < pageCount) navigate(chapterIdx, { page });
+    if (page >= 0 && page < pageCount) {
+      navigate(chapterIdx, { page });
+      if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        viewport.current?.animate(
+          [
+            { transform: `translateX(${delta * 26}px)`, opacity: 0.72 },
+            { transform: 'translateX(0)', opacity: 1 }
+          ],
+          { duration: 170, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+        );
+      }
+    }
   };
 
   const handleToggleBookmark = async () => {
@@ -744,17 +765,40 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
             swipe.current =
               paged &&
               e.touches.length === 1 &&
-              !(e.target as Element).closest('input, textarea') &&
+              !(e.target as Element).closest('input, textarea, button, a') &&
               !window.getSelection()?.toString()
                 ? { x: touch.clientX, y: touch.clientY }
                 : null;
           }}
+          onTouchMove={(e) => {
+            const start = swipe.current;
+            if (!start || !paged || e.touches.length !== 1) return;
+            const dx = e.touches[0].clientX - start.x;
+            const dy = e.touches[0].clientY - start.y;
+            if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) {
+              const flow = viewport.current?.firstElementChild as HTMLElement | null;
+              if (flow) {
+                flow.style.transition = 'none';
+                flow.style.transform = `translate3d(${Math.max(-90, Math.min(90, dx * 0.42))}px, 0, 0)`;
+              }
+            }
+          }}
           onTouchCancel={() => {
             swipe.current = null;
+            const flow = viewport.current?.firstElementChild as HTMLElement | null;
+            if (flow) {
+              flow.style.removeProperty('transform');
+              flow.style.removeProperty('transition');
+            }
           }}
           onTouchEnd={(e) => {
             const start = swipe.current;
             swipe.current = null;
+            const flow = viewport.current?.firstElementChild as HTMLElement | null;
+            if (flow) {
+              flow.style.removeProperty('transform');
+              flow.style.removeProperty('transition');
+            }
             if (!start || e.touches.length || !paged || window.getSelection()?.toString()) return;
             const end = e.changedTouches[0];
             const delta = swipeDirection(end.clientX - start.x, end.clientY - start.y);
@@ -1084,7 +1128,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
               </button>
             )}
             <span className="tabular-nums shrink-0" style={{ color: chromeTheme.muted }} data-level>
-              {isPdf || paged ? 'Page ' + (doc.currentPage + 1) + '/' + doc.totalPages + ' · ' : ''}
+              {isPdf
+                ? `Page ${doc.currentPage + 1}/${doc.totalPages} · `
+                : paged
+                  ? `Page ${bookPage + 1}/${pageCount} · `
+                  : ''}
               {doc.progressPct}%
             </span>
           </div>
@@ -1103,12 +1151,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
               type="range"
               aria-label={isPdf || paged ? 'Page' : 'Reading progress'}
               aria-valuetext={
-                isPdf || paged
+                isPdf
                   ? 'Page ' + (doc.currentPage + 1) + ' of ' + doc.totalPages
-                  : doc.progressPct + ' percent'
+                  : paged
+                    ? 'Page ' + (bookPage + 1) + ' of ' + pageCount
+                    : doc.progressPct + ' percent'
               }
-              data-page={doc.currentPage + 1}
-              data-pages={doc.totalPages}
+              data-page={isPdf ? doc.currentPage + 1 : bookPage + 1}
+              data-pages={isPdf ? doc.totalPages : pageCount}
               onKeyDown={(e) => {
                 if (isPdf) return;
                 const keys = ['ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp'];
