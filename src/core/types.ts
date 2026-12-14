@@ -40,6 +40,7 @@ export interface ChapterContent {
   id: string;
   number: string;
   title: string;
+  depth?: number;
   readTime: string;
   paragraphs: TextParagraph[];
 }
@@ -84,6 +85,7 @@ export interface PapyrusDocument {
   sourceUrl?: string;
   /** Original post cover / EPUB cover / PDF page-1 thumbnail (data URL or remote URL) */
   coverImage?: string;
+  coverTone?: string;
   /** True if we found an authentic cover image; false triggers the platform-logo fallback cover */
   hasOriginalCover: boolean;
   fileSize?: string;
@@ -92,7 +94,7 @@ export interface PapyrusDocument {
 
   // Reading Position
   currentChapter: number;
-  currentPage: number; // 0-indexed page within chapter (EPUB) or PDF page index
+  currentPage: number; // 0-indexed page in the current whole-document layout
   totalPages: number;
   progressPct: number;
   position?: TextPosition;

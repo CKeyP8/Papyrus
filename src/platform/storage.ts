@@ -1,3 +1,4 @@
+import type { Shelves } from '../core/shelves';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { BookmarkItem, HighlightItem, PapyrusDocument, ReaderSettings, ReadingProgress } from '../core/types';
 
@@ -148,6 +149,16 @@ export const storageAdapter = {
   async deleteBookmark(id: string): Promise<void> {
     const db = await getDb();
     await db.delete('bookmarks', id);
+  },
+
+  async loadShelves(): Promise<Shelves | undefined> {
+    const db = await getDb();
+    return (await db.get('meta', 'shelves'))?.data as Shelves | undefined;
+  },
+
+  async saveShelves(data: Shelves): Promise<void> {
+    const db = await getDb();
+    await db.put('meta', { key: 'shelves', data });
   },
 
   async loadSettings(): Promise<Partial<ReaderSettings> | null> {

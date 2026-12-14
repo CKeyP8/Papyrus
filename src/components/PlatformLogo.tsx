@@ -121,61 +121,22 @@ export const SmartBookCover: React.FC<{
   doc: PapyrusDocument;
   compact?: boolean;
 }> = ({ doc, compact = false }) => {
-  const [imgFailed, setImgFailed] = useState(false);
-  const [isLandscape, setIsLandscape] = useState(false);
-
-  React.useEffect(() => {
-    setImgFailed(false);
-    setIsLandscape(false);
-  }, [doc.coverImage]);
-
+  const [failedSource, setFailedSource] = useState<string>();
   const meta = PLATFORM_META[doc.platform];
-  const showOriginal = Boolean(doc.coverImage && doc.hasOriginalCover && !imgFailed);
-
-  const handleLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
-    const { naturalWidth, naturalHeight } = e.currentTarget;
-    if (naturalWidth > 0 && naturalHeight > 0) {
-      setIsLandscape(naturalWidth / naturalHeight > 1.25);
-    }
-  };
-
-  // The resume card already shows title, author and progress beside this thumbnail.
+  const source = doc.coverImage;
+  const showOriginal = Boolean(source && doc.hasOriginalCover && source !== failedSource);
+  // One fitted image remains mounted from first paint through all resizes.
+  const plate = <img src={source} alt={compact?'':doc.title} referrerPolicy="no-referrer"
+    className="absolute inset-0 w-full h-full object-contain" onError={()=>setFailedSource(source)}/>;
+  const background = doc.coverTone || '#18202c';
   if (compact) {
     return (
-      <div
-        className="book-cover w-full aspect-[3/4] rounded-lg grid place-items-center relative overflow-hidden"
-        style={{ background: meta.fallbackBg }}
-      >
-        {showOriginal ? (
-          <>
-            {isLandscape && (
-              <img
-                src={doc.coverImage}
-                alt=""
-                referrerPolicy="no-referrer"
-                className="absolute inset-0 w-full h-full object-cover blur-md scale-125 brightness-50"
-              />
-            )}
-            <img
-              src={doc.coverImage}
-              alt=""
-              referrerPolicy="no-referrer"
-              onLoad={handleLoad}
-              onError={() => setImgFailed(true)}
-              className={
-                isLandscape
-                  ? 'relative z-10 w-full aspect-video object-cover shadow-sm'
-                  : 'w-full h-full object-cover'
-              }
-            />
-          </>
-        ) : (
-          <PlatformGlyph platform={doc.platform} size={25} />
-        )}
+      <div className="book-cover w-full aspect-[3/4] rounded-lg grid place-items-center relative overflow-hidden"
+        style={{background:showOriginal?background:meta.fallbackBg}}>
+        {showOriginal?plate:<PlatformGlyph platform={doc.platform} size={25}/>}
       </div>
     );
   }
-
   const cornerBadge = (
     <span
       className="inline-flex items-center justify-center rounded-full shadow-sm shrink-0"
@@ -194,61 +155,23 @@ export const SmartBookCover: React.FC<{
 
   if (showOriginal) {
     return (
-      <div className="book-cover w-full aspect-[3/4] rounded-xl relative bg-neutral-900 overflow-hidden">
-        {isLandscape ? (
-          <>
-            {/* Ambient blurred fill so 16:9 landscape article covers look natural inside 3:4 cards */}
-            <img
-              src={doc.coverImage}
-              alt=""
-              referrerPolicy="no-referrer"
-              className="absolute inset-0 w-full h-full object-cover blur-xl scale-125 brightness-[0.42]"
-            />
-            <div className="absolute inset-x-0 top-10 px-2 z-[5]">
-              <img
-                src={doc.coverImage}
-                alt={doc.title}
-                referrerPolicy="no-referrer"
-                onLoad={handleLoad}
-                onError={() => setImgFailed(true)}
-                className="w-full aspect-video object-cover rounded-lg shadow-lg"
-                loading="lazy"
-              />
-            </div>
-          </>
-        ) : (
-          <img
-            src={doc.coverImage}
-            alt={doc.title}
-            referrerPolicy="no-referrer"
-            onLoad={handleLoad}
-            onError={() => setImgFailed(true)}
-            className="absolute inset-0 w-full h-full object-cover"
-            loading="lazy"
-          />
-        )}
+      <div className="book-cover w-full aspect-[3/4] rounded-xl relative overflow-hidden" style={{background}}>
+        {plate}
         <div
           className="absolute inset-0 flex flex-col justify-between p-2.5 z-10"
           style={{
-            background: isLandscape
-              ? 'linear-gradient(180deg, rgba(0,0,0,0.34) 0%, rgba(0,0,0,0.0) 35%, rgba(0,0,0,0.88) 100%)'
-              : 'linear-gradient(180deg, rgba(0,0,0,0.28) 0%, rgba(0,0,0,0.04) 40%, rgba(0,0,0,0.82) 100%)'
+            background: 'linear-gradient(180deg,rgba(0,0,0,.23),transparent 23%, transparent 58%,rgba(0,0,0,.89))'
           }}
         >
           <div className="flex items-center justify-between gap-1">
             {cornerBadge}
-            <span
-              className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full tabular-nums"
-              style={{ background: 'rgba(0,0,0,0.52)', color: '#fff' }}
-            >
-              {doc.progressPct}%
-            </span>
+
           </div>
           <div>
             <div className="font-ios-serif font-bold text-[12.5px] leading-snug text-white line-clamp-3 drop-shadow-sm">
               {doc.title}
             </div>
-            <div className="text-[10px] text-white/80 truncate mt-0.5">{doc.author}</div>
+            <div className="text-[11px] text-white/90 truncate mt-0.5">{doc.progressPct}% · {doc.author}</div>
           </div>
         </div>
       </div>
@@ -268,12 +191,7 @@ export const SmartBookCover: React.FC<{
         >
           {meta.label}
         </span>
-        <span
-          className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full tabular-nums"
-          style={{ background: 'rgba(0,0,0,0.34)', color: '#fff' }}
-        >
-          {doc.progressPct}%
-        </span>
+
       </div>
 
       <div className="flex items-center justify-center py-2">
@@ -292,7 +210,7 @@ export const SmartBookCover: React.FC<{
         <div className="font-ios-serif font-bold text-[12.5px] leading-snug text-white line-clamp-3">
           {doc.title}
         </div>
-        <div className="text-[10px] text-white/75 truncate mt-0.5">{doc.author}</div>
+        <div className="text-[11px] text-white/90 truncate mt-0.5">{doc.progressPct}% · {doc.author}</div>
       </div>
     </div>
   );

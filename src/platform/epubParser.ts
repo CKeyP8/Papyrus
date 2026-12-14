@@ -1,9 +1,16 @@
 import JSZip from 'jszip';
 import type { ChapterContent, PapyrusDocument, TextParagraph } from '../core/types';
 
+function unescapePath(s: string) {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
 function resolvePath(baseDir: string, relativePath: string): string {
-  const cleanRel = decodeURIComponent(relativePath.split('#')[0].split('?')[0]);
-  if (!baseDir) return cleanRel.replace(/^\/+/, '');
+  const cleanRel = unescapePath(relativePath.split('#')[0].split('?')[0]);
+  if (cleanRel.startsWith('/')) baseDir = '';
   const stack = baseDir.split('/').filter(Boolean);
   for (const part of cleanRel.split('/')) {
     if (part === '' || part === '.') continue;
@@ -39,7 +46,7 @@ function mimeFromExt(path: string): string {
 }
 
 async function zipImageToDataUrl(zip: JSZip, path: string): Promise<string | undefined> {
-  const file = zip.file(path) || zip.file(decodeURIComponent(path));
+  const file = zip.file(path) || zip.file(unescapePath(path));
   if (!file) return undefined;
   const base64 = await file.async('base64');
   return `data:${mimeFromExt(path)};base64,${base64}`;
@@ -127,129 +134,153 @@ export async function parseEpubFile(file: File): Promise<PapyrusDocument> {
     coverImage = await zipImageToDataUrl(zip, resolvePath(opfDir, coverHref));
   }
 
-  // 5. Optional NCX / NAV titles map
-  const tocTitles = new Map<string, string>();
-  for (const [, entry] of manifest) {
-    if (entry.properties.includes('nav')) {
-      const navPath = resolvePath(opfDir, entry.href);
-      const navDir = getDirName(navPath);
-      const navStr = await zip.file(navPath)?.async('string');
-      if (navStr) {
-        const navDoc = domParser.parseFromString(navStr, 'text/html');
-        navDoc.querySelectorAll('nav a[href]').forEach((a) => {
-          const href = a.getAttribute('href');
-          const label = a.textContent?.trim();
-          if (href && label) {
-            tocTitles.set(resolvePath(navDir, href), label);
-          }
-        });
-      }
-      break;
-    }
-  }
-  if (tocTitles.size === 0) {
-    const ncxItem = Array.from(manifest.values()).find((m) => m.mediaType.includes('dtbncx'));
-    if (ncxItem) {
-      const ncxPath = resolvePath(opfDir, ncxItem.href);
-      const ncxDir = getDirName(ncxPath);
-      const ncxStr = await zip.file(ncxPath)?.async('string');
-      if (ncxStr) {
-        const ncxDoc = domParser.parseFromString(ncxStr, 'application/xml');
-        ncxDoc.querySelectorAll('navPoint').forEach((np) => {
-          const src = np.querySelector('content')?.getAttribute('src');
-          const label = np.querySelector('navLabel > text')?.textContent?.trim();
-          if (src && label) {
-            tocTitles.set(resolvePath(ncxDir, src), label);
-          }
-        });
-      }
+  // Keep destinations, not just filenames. One XHTML can contain several
+  // chapters, and publishers also split one chapter over many spine items.
+  type Entry = { path: string; fragment: string; title: string; depth: number };
+  const toc: Entry[] = [];
+  function register(dir: string, href: string | null, title?: string | null, depth = 0) {
+    if (!href || !title?.trim() || /^(?:\w+:|\/\/)/.test(href)) return;
+    const path = resolvePath(dir, href);
+    const fragment = unescapePath(href.split('#')[1] || '');
+    if (!toc.some((t) => t.path === path && t.fragment === fragment)) {
+      toc.push({ path, fragment, title: title.replace(/\s+/g, ' ').trim(), depth });
     }
   }
 
-  // 6. Spine chapters
-  const spineRefs = Array.from(opfDoc.querySelectorAll('spine > itemref'))
-    .map((el) => el.getAttribute('idref'))
-    .filter((id): id is string => Boolean(id));
-
-  const docId = `epub-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const items = [...manifest.values()];
+  const navItem = items.find((m) => m.properties.split(/\s+/).includes('nav'));
+  if (navItem) {
+    const path = resolvePath(opfDir, navItem.href);
+    const xml = await zip.file(path)?.async('string');
+    if (xml) {
+      const navDoc = domParser.parseFromString(xml, 'text/html');
+      const navs = [...navDoc.querySelectorAll('nav')];
+      const nav =
+        navs.find(
+          (n) =>
+            n.getAttribute('epub:type')?.split(/\s+/).includes('toc') || n.getAttribute('role') === 'doc-toc'
+        ) ?? navs.find((n) => !n.hasAttribute('epub:type') && !n.getAttribute('role'));
+      for (const a of nav?.querySelectorAll('a[href]') ?? []) {
+        let depth = 0;
+        for (let el = a.parentElement; el && el !== nav; el = el.parentElement)
+          if (el.localName === 'li') depth++;
+        register(getDirName(path), a.getAttribute('href'), a.textContent, Math.max(0, depth - 1));
+      }
+    }
+  }
+  if (!toc.length) {
+    const ncx =
+      manifest.get(opfDoc.querySelector('spine')?.getAttribute('toc') ?? '') ??
+      items.find((m) => m.mediaType.includes('dtbncx'));
+    if (ncx) {
+      const path = resolvePath(opfDir, ncx.href);
+      const xml = await zip.file(path)?.async('string');
+      if (xml) {
+        const tree = domParser.parseFromString(xml, 'application/xml');
+        for (const item of tree.getElementsByTagNameNS('*', 'navPoint')) {
+          const kids = [...item.children];
+          const href = kids.find((n) => n.localName === 'content')?.getAttribute('src') ?? null;
+          let depth = 0;
+          for (let el = item.parentElement; el; el = el.parentElement)
+            if (el.localName === 'navPoint') depth++;
+          register(getDirName(path), href, kids.find((n) => n.localName === 'navLabel')?.textContent, depth);
+        }
+      }
+    }
+  }
+  const spineRefs = [...opfDoc.querySelectorAll('spine > itemref')]
+    .filter((ref) => ref.getAttribute('linear') !== 'no')
+    .map((ref) => ref.getAttribute('idref') ?? '');
+  const starts = new Map<number, Entry>();
+  const fileStarts = new Map<number, string>();
+  const headingStarts = new Map<number, string>();
+  const all: TextParagraph[] = [];
+  const docId = 'epub-' + Date.now() + '-' + Math.random().toString(36).slice(2, 9);
   const chapters: ChapterContent[] = [];
 
-  for (let i = 0; i < spineRefs.length; i++) {
-    const entry = manifest.get(spineRefs[i]);
-    if (!entry) continue;
-    const chapterPath = resolvePath(opfDir, entry.href);
-    const chapterDir = getDirName(chapterPath);
-    const xhtml = await zip.file(chapterPath)?.async('string');
+  for (const id of spineRefs) {
+    const entry = manifest.get(id);
+    if (!entry || entry === navItem) continue;
+    const path = resolvePath(opfDir, entry.href);
+    const xhtml = await zip.file(path)?.async('string');
     if (!xhtml) continue;
-
-    const doc = domParser.parseFromString(xhtml, 'text/html');
-    const body = doc.body;
+    const html = domParser.parseFromString(xhtml, 'text/html');
+    const body = html.body;
     if (!body) continue;
-
-    // Remove script/style/nav junk
-    body.querySelectorAll('script, style, nav').forEach((n) => n.remove());
-
-    const paragraphs: TextParagraph[] = [];
-    const blocks = body.querySelectorAll('h1, h2, h3, h4, p, blockquote, li, pre, img');
-    let pCounter = 0;
-
-    for (const el of Array.from(blocks)) {
-      const tag = el.tagName.toLowerCase();
-      if (tag === 'img') {
-        const src = el.getAttribute('src');
-        if (src && paragraphs.length < 400) {
-          const dataUrl = await zipImageToDataUrl(zip, resolvePath(chapterDir, src));
-          if (dataUrl) {
-            paragraphs.push({
-              id: `${docId}-c${i}-img${pCounter++}`,
-              text: el.getAttribute('alt')?.trim() || '',
-              imageUrl: dataUrl,
-              imageCaption: el.getAttribute('alt')?.trim() || undefined
-            });
-          }
-        }
+    body.querySelectorAll('script,style,nav,noscript').forEach((n) => n.remove());
+    const start = all.length;
+    const elements: Element[] = [];
+    const add = (el: Element, p: Omit<TextParagraph, 'id'>) => {
+      elements.push(el);
+      all.push({ id: docId + '-p' + all.length, ...p });
+    };
+    const blocks = 'h1,h2,h3,h4,h5,h6,p,blockquote,li,pre,img,image,figcaption,dd,dt,td,th';
+    for (const el of body.querySelectorAll(blocks + ',div,section,article')) {
+      const tag = el.localName;
+      if (tag === 'img' || tag === 'image') {
+        const src = el.getAttribute('src') || el.getAttribute('href') || el.getAttribute('xlink:href');
+        if (!src) continue;
+        const imgPath = resolvePath(getDirName(path), src);
+        const url = await zipImageToDataUrl(zip, imgPath);
+        if (!url) continue;
+        if (!coverImage && (all.length === 0 || /cover/i.test(path))) coverImage = url;
+        // A separate cover plate stays on the shelf and out of the chapter list.
+        if (url === coverImage && !body.textContent?.trim()) continue;
+        const alt = el.getAttribute('alt')?.trim();
+        add(el, { text: alt || '', imageUrl: url, imageCaption: alt });
         continue;
       }
-
-      // Skip paragraphs nested inside blockquote/li we already captured
-      if (tag === 'p' && el.closest('blockquote, li')) continue;
-
-      const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
-      if (!text || text.length < 2) continue;
-
-      paragraphs.push({
-        id: `${docId}-c${i}-p${pCounter++}`,
-        text,
-        isHeading: tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4',
-        isQuote: tag === 'blockquote'
-      });
+      if (
+        ['div', 'section', 'article', 'blockquote', 'li', 'td', 'th'].includes(tag) &&
+        el.querySelector(blocks + ',div,section,article')
+      )
+        continue;
+      const text = el.textContent?.replace(/\s+/g, ' ').trim();
+      if (!text) continue;
+      if (tag === 'h1') headingStarts.set(all.length, text);
+      add(el, { text, isHeading: /^h\d$/.test(tag), isQuote: !!el.closest('blockquote') });
     }
-
-    // Fallback if book uses plain divs instead of <p>
-    if (paragraphs.length === 0) {
-      const rawText = (body.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
-      if (rawText.length > 10) {
-        rawText
-          .split(/\n{2,}/)
-          .map((t) => t.replace(/\s+/g, ' ').trim())
-          .filter((t) => t.length > 2)
-          .forEach((t) => {
-            paragraphs.push({ id: `${docId}-c${i}-p${pCounter++}`, text: t });
-          });
-      }
+    if (!elements.length && body.textContent?.trim()) add(body, { text: body.textContent.trim() });
+    if (!elements.length) continue;
+    fileStarts.set(start, all.slice(start).find((p) => p.isHeading)?.text || html.title || '');
+    for (const target of toc.filter((t) => t.path === path)) {
+      const anchor = target.fragment
+        ? (html.getElementById(target.fragment) ?? html.getElementsByName(target.fragment)[0])
+        : body;
+      if (!anchor) continue;
+      const i = elements.findIndex(
+        (el) =>
+          el === anchor ||
+          el.contains(anchor) ||
+          (anchor.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+      );
+      if (i < 0) continue;
+      const key = start + i;
+      const existing = starts.get(key);
+      if (!existing || existing.depth > target.depth) starts.set(key, target);
     }
-
-    if (paragraphs.length === 0) continue;
-
-    const firstHeading = paragraphs.find((p) => p.isHeading)?.text;
-    const chTitle = tocTitles.get(chapterPath) || firstHeading || `Section ${chapters.length + 1}`;
-
+  }
+  if (!starts.size) {
+    const fallbacks = new Map(fileStarts);
+    for (const [i, text] of headingStarts) fallbacks.set(i, text);
+    for (const [i, title] of fallbacks) starts.set(i, { title, depth: 0, path: '', fragment: '' });
+  }
+  if (all.length && !starts.has(0))
+    starts.set(0, { title: fileStarts.get(0) || 'Front matter', path: '', fragment: '', depth: 0 });
+  const order = [...starts.keys()].sort((a, b) => a - b);
+  for (const [idx, start] of order.entries()) {
+    const target = starts.get(start)!;
+    const paragraphs = all.slice(start, order[idx + 1]);
+    const title = target.title || 'Section ' + (idx + 1);
+    if (paragraphs[0]?.isHeading && paragraphs[0].text.toLowerCase() === title.toLowerCase())
+      paragraphs.shift();
     chapters.push({
-      id: `${docId}-ch-${chapters.length}`,
-      number: `Chapter ${chapters.length + 1}`,
-      title: chTitle.slice(0, 96),
-      readTime: estimateReadTime(paragraphs),
-      paragraphs
+      id: docId + '-ch-' + idx,
+      title,
+      paragraphs,
+      depth: target.depth,
+      number: target.path ? 'Section ' + (idx + 1) : 'Part ' + (idx + 1),
+      readTime: estimateReadTime(paragraphs)
     });
   }
 

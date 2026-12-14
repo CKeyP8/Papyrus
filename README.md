@@ -7,19 +7,26 @@ A calm, offline-first personal iOS reader (PWA) for **EPUB books**, **PDF docume
 - **Unified Local Library (IndexedDB + Offline PWA):** Upload `.epub` and `.pdf` files directly from the iPhone **Files** app. Books, highlights, notes, bookmarks, and AI summaries live locally on your device.
 - **Original Covers + Platform-Logo Fallbacks:** Uses the post's or book's original cover image first, falling back cleanly to official **X, Reddit, Medium, Hacker News, Substack, EPUB, and PDF** covers when none exists.
 - **Dynamic Platform Filter Pills:** Filter pills stay hidden until you add at least one item from that platform/format.
-- **Apple Books-Style EPUB & Article Reader:** 4 iOS reading themes (*Paper, Sepia, Quiet, Midnight OLED*), 4 typefaces, dynamic font size/spacing/margins, Paginated & Vertical Scroll modes, highlights (4 colors) + Markdown-exportable Notebook, bookmarks, and in-document search.
+- **Apple Books-Style EPUB & Article Reader:** 4 iOS reading themes (*Paper, Sepia, Quiet, Midnight OLED*), 4 typefaces, dynamic font size/spacing/margins, Pages and Long scroll modes, highlights (4 colors) + Markdown-exportable Notebook, bookmarks, and in-document search.
 - **PDFKit-Inspired PDF Reader:** HiDPI PDF.js canvas rendering, Single Page & Vertical Scroll, Zoom (with double-tap), **Auto-Crop Margins**, 4 PDF color filters (*Original, Sepia, Smart Dark, OLED*), page list/outline, and full-text search.
 - **Multi-Provider AI (BYOK):** Switch anytime between **OpenRouter**, **Google Gemini** (free tier), **Groq** (free tier), **OpenAI**, **Anthropic**, or any **Custom OpenAI-compatible URL** for one-tap TL;DR summaries, *"Explain"* on any tapped passage, and interactive Q&A.
 - **Audio Read-Aloud:** Starts with free built-in **iOS Native Voices** (prefers Apple Enhanced/Premium voices + Screen Wake Lock), architected cleanly behind `src/platform/speech.ts` for future on-device neural voices (Kokoro-82M) and easy Expo migration.
 
+## Organise your library
+
+Tap the heart on a cover to add or remove a favourite. Tap **Favourites** to filter the library. Use **Collections → New collection** to name a collection and choose books, PDFs or articles. The pencil lets you rename a collection, change its items or delete it. Deleting a collection keeps its items in the library.
+
+Use **•••** on a cover to add a title to multiple collections. You can also use the heart and folder in the reader's **Contents** panel. Favourites, collections and reading progress are saved in this browser on this device.
+
 ## Resume an EPUB or article
 
-Tap **Continue Reading** or open any book on your shelf. Papyrus saves each document's position on this device. It uses the passage itself to find your place when the type size or screen dimensions change. Old saved pages are approximated from the paragraph groups used by the previous version. Positions already lost in the old scrolling mode cannot be recovered.
+Open a title or tap **Continue Reading**. EPUBs start in **Pages**, and articles start in **Long scroll**. Tap the format in the bottom bar to switch, or choose a format under **Aa**. Each title remembers its format and position.
 
-Open **Aa** to switch modes. Existing preferences carry over.
+- In **Pages**, swipe left to advance and right to go back. You can also tap either edge or use the arrows. Page numbers cover the whole book and adjust to the screen and font size.
+- In **Long scroll**, scroll continuously through chapter boundaries. The arrows move by a little less than a screen.
+- In either format, drag the bottom slider to jump through the entire document. Open **Contents** for chapter navigation.
 
-- **Swipe Pages** is the default for new installations. Swipe left to advance or right to go back, including across chapters. You can also tap either edge or use the arrow buttons. Page numbers count the pages in the current chapter. The percentage estimates your progress through the whole book.
-- **Vertical Scroll** remembers where you stopped inside the chapter. The bottom slider selects a chapter.
+New EPUB imports use the publisher's EPUB 2 or EPUB 3 contents when available. Earlier imports kept extracted text without the original EPUB navigation file. If an older book has incorrect chapters, add its original file again to create a new copy. Your existing notes, bookmarks and progress stay with the old copy.
 
 ## Install on iPhone (Add to Home Screen — $0/year)
 
@@ -39,9 +46,9 @@ npx wrangler deploy
 
 Paste the resulting `https://papyrus-extractor.<you>.workers.dev` URL into **Papyrus → Settings**.
 
-## Test reading progress
+## Test the reader and library
 
-The browser regression test uses Google Chrome and the optional `playwright-core` package. It serves the production build locally, imports a generated EPUB in an isolated browser profile, and checks touch navigation, offline reloads and switching modes.
+The browser tests use Google Chrome and the optional `playwright-core` package. They serve the production build locally and use isolated browser profiles to check EPUB navigation, covers, offline resume, format switching, favourites and collections.
 
 ```bash
 npm install --no-save playwright-core

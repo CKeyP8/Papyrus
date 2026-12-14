@@ -1,3 +1,4 @@
+import { effectiveReadMode } from '../core/readingPosition';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
@@ -22,6 +23,9 @@ import type { AiProviderId, PlatformSource } from '../core/types';
 import { speechEngine } from '../platform/speech';
 import { PLATFORM_META, PlatformGlyph, SmartBookCover } from './PlatformLogo';
 
+import { useShelves } from '../core/shelves';
+import { ShelfFilters, ShelfItem } from './Collections';
+
 interface LibraryViewProps {
   onOpenAdd: () => void;
 }
@@ -36,7 +40,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
     setLibraryTab,
     setLibraryFilter,
     openDocument,
-    deleteDocument,
     deleteHighlight,
     updateSettings,
     updateAiSettings,
@@ -62,17 +65,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
   const border = dark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)';
   const accent = dark ? '#0A84FF' : '#007AFF';
 
-  // DYNAMIC PLATFORM FILTER PILLS:
-  // Only show platforms that actually have at least 1 saved item in the Library!
+  const { selection, select, collections, favourites } = useShelves();
+  const inScope = useMemo(() => {
+    const subset = selection === 'hearts' ? favourites : collections.find((c) => c.id === selection)?.items;
+    if (!subset) return documents;
+    const ids = new Set(subset);
+    return documents.filter((d) => ids.has(d.id));
+  }, [documents, selection, collections, favourites]);
   const availablePlatforms = useMemo(() => {
     const order: PlatformSource[] = ['x', 'reddit', 'medium', 'hn', 'substack', 'web', 'epub', 'pdf'];
-    const present = new Set(documents.map((d) => d.platform));
+    const present = new Set(inScope.map((d) => d.platform));
     return order.filter((p) => present.has(p));
-  }, [documents]);
+  }, [inScope]);
 
   const filteredDocs = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return documents.filter((d) => {
+    return inScope.filter((d) => {
       if (libraryFilter !== 'all' && d.platform !== libraryFilter) return false;
       if (!q) return true;
       return (
@@ -81,9 +89,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
         d.platform.toLowerCase().includes(q)
       );
     });
-  }, [documents, libraryFilter, searchTerm]);
+  }, [inScope, libraryFilter, searchTerm]);
 
   const recentDoc = documents[0];
+  useEffect(() => {
+    setSearchTerm('');
+    setLibraryFilter('all');
+  }, [selection, setLibraryFilter]);
+  useEffect(() => {
+    if (libraryFilter !== 'all' && !availablePlatforms.includes(libraryFilter)) setLibraryFilter('all');
+  }, [libraryFilter, availablePlatforms, setLibraryFilter]);
 
   const exportHighlightsMarkdown = () => {
     if (highlights.length === 0) return;
@@ -116,11 +131,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
               {/* Top Bar */}
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
-                  <img
-                    src="./icons/icon-192.png"
-                    alt="Papyrus"
-                    className="w-8 h-8 rounded-[9px] shadow-sm"
-                  />
+                  <img src="./icons/icon-192.png" alt="Papyrus" className="w-8 h-8 rounded-[9px] shadow-sm" />
                   <h1 className="text-[28px] font-bold tracking-tight leading-none" style={{ color: fg }}>
                     Papyrus
                   </h1>
@@ -177,12 +188,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                       border: `1px solid ${border}`
                     }}
                   >
-                    All ({documents.length})
+                    All ({inScope.length})
                   </button>
                   {availablePlatforms.map((plat) => {
                     const active = libraryFilter === plat;
                     const meta = PLATFORM_META[plat];
-                    const count = documents.filter((d) => d.platform === plat).length;
+                    const count = inScope.filter((d) => d.platform === plat).length;
                     const iconColor = active
                       ? bg
                       : dark && (plat === 'x' || plat === 'medium')
@@ -210,6 +221,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                 </div>
               )}
 
+              {documents.length === 0 && <ShelfFilters />}
               {/* Empty Welcome State */}
               {documents.length === 0 ? (
                 <div
@@ -226,7 +238,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                       Your Personal Reading Library
                     </h2>
                     <p className="text-xs leading-relaxed max-w-xs mx-auto" style={{ color: muted }}>
-                      Upload <strong>.epub</strong> books and <strong>.pdf</strong> documents straight from your iPhone Files app, or adapt links from <strong>X, Reddit, Medium, and Hacker News</strong> into clean offline articles.
+                      Upload <strong>.epub</strong> books and <strong>.pdf</strong> documents straight from
+                      your iPhone Files app, or adapt links from{' '}
+                      <strong>X, Reddit, Medium, and Hacker News</strong> into clean offline articles.
                     </p>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
@@ -253,7 +267,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
               ) : (
                 <>
                   {/* Continue Reading Hero (when viewing All without search) */}
-                  {recentDoc && libraryFilter === 'all' && !searchTerm && (
+                  {recentDoc && !selection && libraryFilter === 'all' && !searchTerm && (
                     <button
                       type="button"
                       onClick={() => openDocument(recentDoc.id)}
@@ -266,7 +280,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                     >
                       <div className="flex gap-3.5 items-center">
                         <div className="w-[82px] shrink-0">
-                          <SmartBookCover doc={recentDoc} compact />
+                          <SmartBookCover key={recentDoc.id} doc={recentDoc} compact />
                         </div>
                         <div className="flex-1 min-w-0">
                           <div
@@ -292,9 +306,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                               <span className="truncate">
                                 {recentDoc.kind === 'pdf'
                                   ? `Page ${recentDoc.currentPage + 1} of ${recentDoc.totalPages}`
-                                  : recentDoc.chapters[recentDoc.currentChapter]?.number || 'Reading'}
-                                {recentDoc.kind === 'epub' && settings.readMode === 'paged' && recentDoc.position &&
+                                  : recentDoc.kind === 'article'
+                                    ? 'Article'
+                                    : recentDoc.chapters[recentDoc.currentChapter]?.title || 'Reading'}
+                                {recentDoc.kind !== 'pdf' &&
+                                  effectiveReadMode(recentDoc) === 'paged' &&
+                                  recentDoc.position &&
                                   ` · Page ${recentDoc.currentPage + 1}`}
+                                {recentDoc.kind !== 'pdf' &&
+                                  effectiveReadMode(recentDoc) === 'scroll' &&
+                                  ' · Long scroll'}
                               </span>
                               <span className="font-semibold tabular-nums" style={{ color: fg }}>
                                 {recentDoc.progressPct}%
@@ -317,34 +338,35 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                     </button>
                   )}
 
-                  {/* Shelf Grid */}
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 pt-1">
-                    {filteredDocs.map((doc) => (
-                      <div key={doc.id} className="relative group">
-                        <div
-                          onClick={() => openDocument(doc.id)}
-                          className="cursor-pointer transition active:scale-[0.97]"
-                        >
-                          <SmartBookCover doc={doc} />
-                        </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (window.confirm(`Remove "${doc.title}" from Papyrus?`)) {
-                              deleteDocument(doc.id);
-                              showToast('Removed from Library');
-                            }
-                          }}
-                          className="absolute bottom-2 right-2 z-20 w-7 h-7 rounded-full flex items-center justify-center opacity-80 hover:opacity-100 cursor-pointer"
-                          style={{ background: 'rgba(0,0,0,0.58)', color: '#fff' }}
-                          title="Remove from Library"
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
+                  <ShelfFilters />
+                  {filteredDocs.length ? (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 pt-1">
+                      {filteredDocs.map((doc) => (
+                        <ShelfItem key={doc.id} doc={doc} />
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="rounded-2xl text-sm p-5 text-center" style={{ background: card }}>
+                      <p>
+                        {selection === 'hearts' && !favourites.length
+                          ? 'Tap the heart on a cover to keep it here.'
+                          : selection && !searchTerm && libraryFilter === 'all'
+                            ? 'Tap the three dots on a cover to add it to this collection.'
+                            : 'No items match your filters.'}
+                      </p>
+                      <button
+                        className="mt-3 font-semibold"
+                        style={{ color: accent }}
+                        onClick={() => {
+                          setSearchTerm('');
+                          setLibraryFilter('all');
+                          select(null);
+                        }}
+                      >
+                        Show all items
+                      </button>
+                    </div>
+                  )}
                 </>
               )}
             </div>
@@ -377,7 +399,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                   className="rounded-2xl p-6 text-center text-xs leading-relaxed"
                   style={{ background: card, color: muted, border: `1px solid ${border}` }}
                 >
-                  No highlights yet. Tap any paragraph inside an EPUB, PDF, or saved article to highlight it or jot down a note.
+                  No highlights yet. Tap any paragraph inside an EPUB, PDF, or saved article to highlight it
+                  or jot down a note.
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -455,7 +478,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
               </h1>
 
               {/* Appearance quick toggle */}
-              <div className="rounded-2xl p-4 space-y-2.5" style={{ background: card, border: `1px solid ${border}` }}>
+              <div
+                className="rounded-2xl p-4 space-y-2.5"
+                style={{ background: card, border: `1px solid ${border}` }}
+              >
                 <div className="text-xs font-semibold" style={{ color: fg }}>
                   Default Reading Theme
                 </div>
@@ -480,7 +506,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
               </div>
 
               {/* Multi-Provider AI Config */}
-              <div className="rounded-2xl p-4 space-y-3" style={{ background: card, border: `1px solid ${border}` }}>
+              <div
+                className="rounded-2xl p-4 space-y-3"
+                style={{ background: card, border: `1px solid ${border}` }}
+              >
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: fg }}>
                     <Key size={15} style={{ color: accent }} />
@@ -517,7 +546,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                 <div className="space-y-2 pt-1">
                   <div>
                     <label className="block text-[11px] font-medium mb-1" style={{ color: muted }}>
-                      {AI_PROVIDER_PRESETS[settings.ai.provider].name} API Key (stored locally on this device only)
+                      {AI_PROVIDER_PRESETS[settings.ai.provider].name} API Key (stored locally on this device
+                      only)
                     </label>
                     <input
                       type="password"
@@ -577,7 +607,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
               </div>
 
               {/* Audio Voices */}
-              <div className="rounded-2xl p-4 space-y-2.5" style={{ background: card, border: `1px solid ${border}` }}>
+              <div
+                className="rounded-2xl p-4 space-y-2.5"
+                style={{ background: card, border: `1px solid ${border}` }}
+              >
                 <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: fg }}>
                   <Volume2 size={15} style={{ color: accent }} />
                   <span>Audio Read-Aloud (iOS Native Voices)</span>
@@ -603,7 +636,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
               </div>
 
               {/* Optional $0 Cloudflare Worker + iPhone Share Shortcut */}
-              <div className="rounded-2xl p-4 space-y-3" style={{ background: card, border: `1px solid ${border}` }}>
+              <div
+                className="rounded-2xl p-4 space-y-3"
+                style={{ background: card, border: `1px solid ${border}` }}
+              >
                 <div className="text-sm font-semibold" style={{ color: fg }}>
                   iPhone Share Sheet Shortcut &amp; Link Extractor
                 </div>
@@ -622,14 +658,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                   />
                 </div>
 
-                <div className="rounded-xl p-3 space-y-1.5 text-[11px] leading-relaxed" style={{ background: bg, color: muted }}>
+                <div
+                  className="rounded-xl p-3 space-y-1.5 text-[11px] leading-relaxed"
+                  style={{ background: bg, color: muted }}
+                >
                   <div className="font-semibold" style={{ color: fg }}>
                     2-Step iPhone “Share → Save to Papyrus” Shortcut:
                   </div>
-                  <div>1. Open Apple <strong>Shortcuts</strong> → tap <strong>+</strong> → enable <em>Show in Share Sheet</em> (URLs).</div>
-                  <div>2. Add <strong>URL Encode</strong> (Shortcut Input), then <strong>Open URLs</strong> with:</div>
+                  <div>
+                    1. Open Apple <strong>Shortcuts</strong> → tap <strong>+</strong> → enable{' '}
+                    <em>Show in Share Sheet</em> (URLs).
+                  </div>
+                  <div>
+                    2. Add <strong>URL Encode</strong> (Shortcut Input), then <strong>Open URLs</strong> with:
+                  </div>
                   <div className="flex items-center gap-1.5 pt-1">
-                    <code className="flex-1 truncate px-2 py-1 rounded text-[10px]" style={{ background: card, color: accent }}>
+                    <code
+                      className="flex-1 truncate px-2 py-1 rounded text-[10px]"
+                      style={{ background: card, color: accent }}
+                    >
                       {shortcutUrlTemplate}[URL Encoded Text]
                     </code>
                     <button

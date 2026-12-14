@@ -1,5 +1,8 @@
+import { ReaderShelfActions } from './Collections';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookOpen,
+  ArrowDown,
   Bookmark,
   ChevronLeft,
   ChevronRight,
@@ -109,15 +112,23 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
   const [audioPlaying, setAudioPlaying] = useState(false);
   const [speakingIdx, setSpeakingIdx] = useState(0);
 
-  const { viewport, chapterIdx, paged, pageCount, navigate } = useTextReader(
-    doc, settings, articleTab === 'comments', summaryOpen
-  );
+  const { viewport, chapterIdx, paged, pageCount, starts, fraction, navigate, seekRatio, capture } =
+    useTextReader(doc, settings, articleTab === 'comments', summaryOpen);
   const chapter = doc.chapters[chapterIdx] || doc.chapters[0];
-  const safeChapterPage = Math.max(0, Math.min(pageCount - 1, doc.currentPage));
-  const sliderIndex = isPdf ? doc.currentPage : paged ? safeChapterPage : chapterIdx;
-  const sliderCount = isPdf ? doc.totalPages : paged ? pageCount : doc.chapters.length;
-  const sliderFill = `${100 * sliderIndex / Math.max(1, sliderCount - 1)}%`;
+  const bookPage = Math.max(0, Math.min(pageCount - 1, doc.currentPage));
+  const sliderIndex = isPdf ? doc.currentPage : Math.round(10000 * fraction);
+  const sliderCount = isPdf ? doc.totalPages : 10001;
+  const sliderFill = `${(100 * sliderIndex) / Math.max(1, sliderCount - 1)}%`;
   const swipe = useRef<{ x: number; y: number } | null>(null);
+
+  const chooseFormat = (mode: 'paged' | 'scroll') => {
+    capture();
+    setSelectedPara(null);
+    setArticleTab('article');
+    setActiveSheet(null);
+    setChromeVisible(true);
+    void setDocumentReadMode(doc.id, mode);
+  };
 
   // Flat list of speakable texts for Audio Read-Aloud
   const speakableParagraphs = useMemo(() => {
@@ -138,11 +149,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
   // Keyboard arrows for desktop testing
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('dialog[open]')) return;
       if (activeSheet) {
         if (e.key === 'Escape') setActiveSheet(null);
         return;
       }
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (paged && ['PageDown', 'PageUp', ' '].includes(e.key) && !(e.target instanceof HTMLButtonElement)) {
+        e.preventDefault();
+        handleTurnPage(e.key === 'PageUp' || e.shiftKey ? -1 : 1);
+        return;
+      }
       if (e.key === 'ArrowRight') handleTurnPage(1);
       if (e.key === 'ArrowLeft') handleTurnPage(-1);
     };
@@ -151,12 +168,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
   });
 
   const docBookmarks = bookmarks.filter((b) => b.docId === doc.id);
-  const docHighlights = highlights.filter((h) => h.docId === doc.id);
+  const docHighlights = useMemo(() => highlights.filter((h) => h.docId === doc.id), [highlights, doc.id]);
+  const highlightsByParagraph = useMemo(
+    () => new Map(docHighlights.map((h) => [h.paraId, h])),
+    [docHighlights]
+  );
 
-  const currentBookmark = docBookmarks.find(b => {
+  const currentBookmark = docBookmarks.find((b) => {
     if (isPdf) return b.pageIdx === doc.currentPage;
     if (b.chapterIdx !== chapterIdx) return false;
-    if (!b.position || !doc.position) return b.pageIdx === safeChapterPage;
+    if (!b.position || !doc.position) return b.pageIdx === bookPage;
     return b.position.paragraph === doc.position.paragraph && b.position.offset === doc.position.offset;
   });
   const isBookmarked = Boolean(currentBookmark);
@@ -174,8 +195,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
   const showPdfPage = (page: number, total = doc.totalPages) => {
     const currentPage = Math.max(0, Math.min(total - 1, page));
     void updateProgress(doc.id, {
-      currentChapter: 0, currentPage, totalPages: total,
-      progressPct: Math.max(1, Math.round(100 * (currentPage + 1) / Math.max(1, total)))
+      currentChapter: 0,
+      currentPage,
+      totalPages: total,
+      progressPct: Math.max(1, Math.round((100 * (currentPage + 1)) / Math.max(1, total)))
     });
   };
 
@@ -186,26 +209,23 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
     else navigate(ch, position ?? legacyPosition(page, settings));
   };
 
+  const wheelLatch = useRef(0);
   const handleTurnPage = (delta: number) => {
     setSelectedPara(null);
     if (isPdf) {
       showPdfPage(doc.currentPage + delta);
       return;
     }
-    const withinChapter = paged && safeChapterPage + delta >= 0 && safeChapterPage + delta < pageCount;
-    const nextChapter = chapterIdx + delta;
-    if (!withinChapter && (nextChapter < 0 || nextChapter >= doc.chapters.length)) return;
-    if (withinChapter) {
-      navigate(chapterIdx, { page: safeChapterPage + delta });
-    } else {
-      navigate(nextChapter, paged && delta < 0 ? { page: Infinity } : undefined);
+    if (!paged && viewport.current) {
+      const view = viewport.current;
+      view.scrollBy({
+        top: delta * view.clientHeight * 0.88,
+        behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'
+      });
+      return;
     }
-    if (paged && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      viewport.current?.animate(
-        [{ transform: `translateX(${delta * 28}px)`, opacity: 0.6 }, { transform: 'translateX(0)', opacity: 1 }],
-        { duration: 160, easing: 'ease-out' }
-      );
-    }
+    const page = bookPage + delta;
+    if (page >= 0 && page < pageCount) navigate(chapterIdx, { page });
   };
 
   const handleToggleBookmark = async () => {
@@ -216,14 +236,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
     }
     const label = isPdf
       ? `Page ${doc.currentPage + 1}`
-      : `${chapter?.number || 'Section'} · ${paged ? 'P.' + (safeChapterPage + 1) : doc.progressPct + '%'}`;
+      : `${chapter?.number || 'Section'} · ${paged ? 'P.' + (bookPage + 1) : doc.progressPct + '%'}`;
     const at = doc.position;
     const snippet = isPdf
       ? doc.chapters[doc.currentPage]?.paragraphs[0]?.text
       : chapter?.paragraphs[at?.paragraph ?? 0]?.text.slice(at?.offset ?? 0);
     const added = await toggleBookmark(
-      doc.id, isPdf ? 0 : chapterIdx, doc.currentPage, label,
-      (snippet || chapter?.title || doc.title).slice(0, 90), at
+      doc.id,
+      isPdf ? 0 : chapterIdx,
+      doc.currentPage,
+      label,
+      (snippet || chapter?.title || doc.title).slice(0, 90),
+      at
     );
     showToast(added ? `Bookmarked · ${label}` : 'Bookmark removed');
   };
@@ -260,7 +284,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
       return;
     }
     setAudioOpen(true);
-    const paragraphs = chapter.paragraphs.filter(p => p.text);
+    const paragraphs = chapter.paragraphs.filter((p) => p.text);
     speechEngine.start(
       speakableParagraphs,
       isPdf ? 0 : Math.max(0, paragraphs.indexOf(chapter.paragraphs[doc.position?.paragraph ?? 0])),
@@ -286,7 +310,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
     await upsertHighlight(
       doc.id,
       selectedPara.chapterIdx,
-      safeChapterPage,
+      bookPage,
       selectedPara.paraId,
       selectedPara.text,
       color
@@ -301,7 +325,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
     await upsertHighlight(
       doc.id,
       selectedPara.chapterIdx,
-      safeChapterPage,
+      bookPage,
       selectedPara.paraId,
       selectedPara.text,
       existing?.color || 'yellow',
@@ -316,7 +340,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
   const searchMatches = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (q.length < 2) return [];
-    const results: { chapterIdx: number; pageIdx: number; position: TextPosition; label: string; paraId: string; text: string }[] = [];
+    const results: {
+      chapterIdx: number;
+      pageIdx: number;
+      position: TextPosition;
+      label: string;
+      paraId: string;
+      text: string;
+    }[] = [];
     doc.chapters.forEach((ch, cIdx) => {
       ch.paragraphs.forEach((p, paragraph) => {
         if (p.text.toLowerCase().includes(q)) {
@@ -347,10 +378,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
   const lineH = LINE_HEIGHT_MAP[settings.lineHeight];
 
   const renderParagraphBlock = (p: TextParagraph, idx: number, chIdx: number) => {
-    const hl = docHighlights.find((h) => h.paraId === p.id);
+    // Older imports kept the title as paragraph zero. Leave its index intact for saved notes.
+    if (!isArticle && idx === 0 && p.isHeading && p.text === doc.chapters[chIdx].title) return null;
+    const hl = highlightsByParagraph.get(p.id);
     const isSelected = selectedPara?.paraId === p.id;
-    const isSpeaking = audioOpen && audioPlaying && speakableParagraphs[speakingIdx] === p.text;
-    if (!isArticle && idx === 0 && p.isHeading && p.text === chapter.title) return null;
+    const isSpeaking =
+      audioOpen && audioPlaying && chapterIdx === chIdx && speakableParagraphs[speakingIdx] === p.text;
 
     if (p.imageUrl) {
       return (
@@ -392,7 +425,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
             outlineOffset: isSelected ? 3 : undefined
           }}
         >
-          <span data-text className={hl ? `hl-${hl.color}` : ''}>{p.text}</span>
+          <span data-text className={hl ? `hl-${hl.color}` : ''}>
+            {p.text}
+          </span>
           {hl?.note && (
             <span
               className="inline-flex items-center align-middle ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-ios-sans font-semibold"
@@ -469,6 +504,52 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
     );
   };
 
+  // Reuse the rendered chapters while the progress bar moves.
+  const chapterFlow = useMemo(
+    () =>
+      isPdf
+        ? null
+        : doc.chapters.map((section, i) => (
+            <section key={section.id} data-chapter={i}>
+              {!isArticle && (
+                <header data-paragraph="-1" className="mb-6 pt-1 break-inside-avoid">
+                  <div
+                    className="text-[11px] uppercase tracking-[0.14em] font-ios-sans font-semibold"
+                    style={{ color: theme.muted }}
+                  >
+                    {doc.title} · {section.readTime}
+                  </div>
+                  <h2
+                    className="font-bold mt-1 leading-tight"
+                    style={{ fontSize: Math.round(settings.fontSize * 1.45), color: theme.text }}
+                  >
+                    {section.title}
+                  </h2>
+                  <div
+                    className="w-10 h-[2px] mt-3 rounded-full"
+                    style={{ background: theme.accent, opacity: 0.65 }}
+                  />
+                </header>
+              )}
+              {section.paragraphs.map((p, j) => renderParagraphBlock(p, j, i))}
+            </section>
+          )),
+    [
+      doc.chapters,
+      isPdf,
+      isArticle,
+      settings,
+      highlightsByParagraph,
+      selectedPara,
+      chromeVisible,
+      audioOpen,
+      audioPlaying,
+      speakingIdx,
+      paged,
+      audioPlaying ? chapterIdx : null
+    ]
+  );
+
   return (
     <div
       className="h-full flex flex-col relative overflow-hidden"
@@ -514,6 +595,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
           type="button"
           onClick={() => {
             speechEngine.stop();
+            capture();
             goToLibrary();
           }}
           className="flex items-center gap-0.5 px-1.5 py-1 rounded-xl text-xs font-semibold cursor-pointer hover:opacity-75"
@@ -649,15 +731,28 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
         <div
           className="reader-body relative flex-1 min-h-0 mx-auto w-full max-w-2xl"
           style={{ paddingInline: padX }}
-          onTouchStart={e => {
-            const touch = e.touches[0];
-            swipe.current = paged && e.touches.length === 1 &&
-              !(e.target as Element).closest('button, input, a, textarea') &&
-              !window.getSelection()?.toString()
-              ? { x: touch.clientX, y: touch.clientY } : null;
+          onWheel={(e) => {
+            if (!paged || e.ctrlKey || activeSheet) return;
+            const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+            if (Math.abs(d) < 2) return;
+            const now = performance.now();
+            if (now > wheelLatch.current) handleTurnPage(Math.sign(d));
+            wheelLatch.current = now + 160;
           }}
-          onTouchCancel={() => { swipe.current = null; }}
-          onTouchEnd={e => {
+          onTouchStart={(e) => {
+            const touch = e.touches[0];
+            swipe.current =
+              paged &&
+              e.touches.length === 1 &&
+              !(e.target as Element).closest('input, textarea') &&
+              !window.getSelection()?.toString()
+                ? { x: touch.clientX, y: touch.clientY }
+                : null;
+          }}
+          onTouchCancel={() => {
+            swipe.current = null;
+          }}
+          onTouchEnd={(e) => {
             const start = swipe.current;
             swipe.current = null;
             if (!start || e.touches.length || !paged || window.getSelection()?.toString()) return;
@@ -697,238 +792,206 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
             ref={viewport}
             className={`text-viewport no-scrollbar h-full ${paged ? 'is-paged' : 'overflow-y-auto'}`}
           >
-          <div className={`text-flow ${fontCls}`}>
-            {/* Article Hero Cover & Metadata */}
-            {isArticle && (
-              <div className="mb-5 font-ios-sans">
-                {doc.hasOriginalCover && doc.coverImage ? (
-                  <div className="w-full max-h-56 rounded-2xl overflow-hidden mb-4 relative shadow-md bg-neutral-900">
-                    <img
-                      src={doc.coverImage}
-                      alt={doc.title}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-52 object-cover"
-                    />
-                    <span
-                      className="absolute top-3 left-3 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10.5px] font-semibold shadow"
+            <div className={`text-flow ${fontCls}`}>
+              {/* Article Hero Cover & Metadata */}
+              {isArticle && (
+                <div data-hero data-paragraph="-1" className="mb-5 font-ios-sans">
+                  {doc.hasOriginalCover && doc.coverImage ? (
+                    <div className="w-full aspect-video rounded-2xl overflow-hidden mb-4 relative shadow-md bg-neutral-900 break-inside-avoid">
+                      <img
+                        src={doc.coverImage}
+                        alt={doc.title}
+                        referrerPolicy="no-referrer"
+                        className="absolute inset-0 w-full h-full object-contain"
+                      />
+                      <span
+                        className="absolute top-3 left-3 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10.5px] font-semibold shadow"
+                        style={{ background: meta.badgeBg, color: meta.badgeFg }}
+                      >
+                        <PlatformGlyph platform={doc.platform} size={11} color={meta.badgeFg} />
+                        <span>{meta.label}</span>
+                      </span>
+                    </div>
+                  ) : (
+                    <div
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold mb-3"
                       style={{ background: meta.badgeBg, color: meta.badgeFg }}
                     >
                       <PlatformGlyph platform={doc.platform} size={11} color={meta.badgeFg} />
                       <span>{meta.label}</span>
-                    </span>
-                  </div>
-                ) : (
-                  <div
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold mb-3"
-                    style={{ background: meta.badgeBg, color: meta.badgeFg }}
-                  >
-                    <PlatformGlyph platform={doc.platform} size={11} color={meta.badgeFg} />
-                    <span>{meta.label}</span>
-                  </div>
-                )}
-
-                <h1 className="font-ios-serif font-bold text-2xl leading-snug" style={{ color: theme.text }}>
-                  {doc.title}
-                </h1>
-                <div className="flex flex-wrap items-center justify-between gap-2 mt-1.5 text-xs" style={{ color: theme.muted }}>
-                  <span>
-                    {doc.author}
-                    {doc.subtitle ? ` · ${doc.subtitle}` : ''}
-                  </span>
-                  {doc.sourceUrl && (
-                    <a
-                      href={doc.sourceUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      onClick={(e) => e.stopPropagation()}
-                      className="inline-flex items-center gap-1 font-medium"
-                      style={{ color: theme.accent }}
-                    >
-                      <span>Original</span>
-                      <ExternalLink size={12} />
-                    </a>
-                  )}
-                </div>
-
-                {/* Quick AI Summary / Ask AI / Listen Action Strip */}
-                <div
-                  className="flex items-center gap-2 mt-4 flex-wrap"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <button
-                    type="button"
-                    onClick={handleSummarize}
-                    disabled={summarizing}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
-                    style={{
-                      background: summaryOpen ? theme.accent : theme.surface,
-                      color: summaryOpen ? '#fff' : theme.text
-                    }}
-                  >
-                    {summarizing ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-                    <span>
-                      {summarizing
-                        ? 'Summarizing…'
-                        : doc.summary
-                          ? summaryOpen
-                            ? 'Hide Summary'
-                            : 'Show Summary'
-                          : 'AI Summary'}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAiInitialPrompt(undefined);
-                      setActiveSheet('ai-chat');
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
-                    style={{ background: theme.surface, color: theme.text }}
-                  >
-                    Ask AI
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleToggleAudio}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
-                    style={{
-                      background: audioOpen ? theme.accent : theme.surface,
-                      color: audioOpen ? '#fff' : theme.text
-                    }}
-                  >
-                    <Headphones size={13} />
-                    <span>Listen</span>
-                  </button>
-                </div>
-
-                {/* Cached AI Summary Card */}
-                {summaryOpen && doc.summary && (
-                  <div
-                    onClick={(e) => e.stopPropagation()}
-                    className="rounded-2xl p-4 mt-4 space-y-2"
-                    style={{ background: theme.surface, border: `1px solid ${theme.accent}44` }}
-                  >
-                    <div className="flex items-center justify-between text-[10.5px] font-bold uppercase tracking-wider">
-                      <span style={{ color: theme.accent }}>✦ AI Summary</span>
-                      <span style={{ color: theme.muted }}>{doc.summary.modelUsed}</span>
                     </div>
-                    <p className="text-[13px] leading-relaxed" style={{ color: theme.text }}>
-                      {doc.summary.tldr}
-                    </p>
-                    {doc.summary.bullets.length > 0 && (
-                      <ul className="space-y-1 text-xs leading-relaxed pl-4 list-disc" style={{ color: theme.muted }}>
-                        {doc.summary.bullets.map((b, bi) => (
-                          <li key={bi}>{b}</li>
-                        ))}
-                      </ul>
+                  )}
+
+                  <h1
+                    className="font-ios-serif font-bold text-2xl leading-snug"
+                    style={{ color: theme.text }}
+                  >
+                    {doc.title}
+                  </h1>
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 mt-1.5 text-xs"
+                    style={{ color: theme.muted }}
+                  >
+                    <span>
+                      {doc.author}
+                      {doc.subtitle ? ` · ${doc.subtitle}` : ''}
+                    </span>
+                    {doc.sourceUrl && (
+                      <a
+                        href={doc.sourceUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex items-center gap-1 font-medium"
+                        style={{ color: theme.accent }}
+                      >
+                        <span>Original</span>
+                        <ExternalLink size={12} />
+                      </a>
                     )}
                   </div>
-                )}
 
-                {/* Article <-> Top Comments Switcher (Reddit & Hacker News) */}
-                {doc.comments && doc.comments.length > 0 && (
+                  {/* Quick AI Summary / Ask AI / Listen Action Strip */}
                   <div
+                    className="flex items-center gap-2 mt-4 flex-wrap"
                     onClick={(e) => e.stopPropagation()}
-                    className="rounded-xl p-1 grid grid-cols-2 gap-1 mt-4"
-                    style={{ background: theme.surface }}
                   >
                     <button
                       type="button"
-                      onClick={() => setArticleTab('article')}
-                      className="py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                      onClick={handleSummarize}
+                      disabled={summarizing}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
                       style={{
-                        background: articleTab === 'article' ? theme.card : 'transparent',
-                        color: articleTab === 'article' ? theme.text : theme.muted
+                        background: summaryOpen ? theme.accent : theme.surface,
+                        color: summaryOpen ? '#fff' : theme.text
                       }}
                     >
-                      Article
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setArticleTab('comments')}
-                      className="py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
-                      style={{
-                        background: articleTab === 'comments' ? theme.card : 'transparent',
-                        color: articleTab === 'comments' ? theme.text : theme.muted
-                      }}
-                    >
-                      Top Comments ({doc.comments.length})
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* EPUB Chapter Header */}
-            {!isArticle && chapter && (
-              <div className="mb-6 pt-1 break-inside-avoid">
-                <div
-                  className="text-[11px] uppercase tracking-[0.16em] font-ios-sans font-semibold"
-                  style={{ color: theme.muted }}
-                >
-                  {chapter.number} · {chapter.readTime}
-                </div>
-                <h2
-                  className="font-bold mt-1 leading-tight"
-                  style={{ fontSize: Math.round(settings.fontSize * 1.45), color: theme.text }}
-                >
-                  {chapter.title}
-                </h2>
-                <div
-                  className="w-10 h-[2px] mt-3 rounded-full"
-                  style={{ background: theme.accent, opacity: 0.65 }}
-                />
-              </div>
-            )}
-
-            {/* Body: Comments OR Paragraphs */}
-            {isArticle && articleTab === 'comments' && doc.comments ? (
-              <div className="space-y-3 font-ios-sans">
-                {doc.comments.map((c) => (
-                  <div
-                    key={c.id}
-                    className="rounded-2xl p-3.5"
-                    style={{
-                      background: theme.surface,
-                      border: `1px solid ${theme.border}`,
-                      marginLeft: c.depth ? 14 : 0
-                    }}
-                  >
-                    <div className="flex items-center justify-between text-[11px] mb-1.5">
-                      <span className="font-semibold" style={{ color: theme.accent }}>
-                        {c.author}
+                      {summarizing ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                      <span>
+                        {summarizing
+                          ? 'Summarizing…'
+                          : doc.summary
+                            ? summaryOpen
+                              ? 'Hide Summary'
+                              : 'Show Summary'
+                            : 'AI Summary'}
                       </span>
-                      {c.points && <span style={{ color: theme.muted }}>{c.points}</span>}
-                    </div>
-                    <p className="text-[13px] leading-relaxed" style={{ color: theme.text }}>
-                      {c.text}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div>
-                {chapter?.paragraphs.map((p, idx) => renderParagraphBlock(p, idx, chapterIdx))}
-
-                {/* Next Chapter Footer Button in Scroll Mode */}
-                {!isArticle && !paged && chapterIdx < doc.chapters.length - 1 && (
-                  <div className="pt-6 pb-4 flex justify-center font-ios-sans">
+                    </button>
                     <button
                       type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleTurnPage(1);
+                      onClick={() => {
+                        setAiInitialPrompt(undefined);
+                        setActiveSheet('ai-chat');
                       }}
-                      className="px-5 py-2.5 rounded-full text-xs font-semibold cursor-pointer"
-                      style={{ background: theme.surface, color: theme.accent, border: `1px solid ${theme.border}` }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
+                      style={{ background: theme.surface, color: theme.text }}
                     >
-                      Next: {doc.chapters[chapterIdx + 1].title} →
+                      Ask AI
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleAudio}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
+                      style={{
+                        background: audioOpen ? theme.accent : theme.surface,
+                        color: audioOpen ? '#fff' : theme.text
+                      }}
+                    >
+                      <Headphones size={13} />
+                      <span>Listen</span>
                     </button>
                   </div>
-                )}
-              </div>
-            )}
-          </div>
+
+                  {/* Cached AI Summary Card */}
+                  {summaryOpen && doc.summary && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="rounded-2xl p-4 mt-4 space-y-2"
+                      style={{ background: theme.surface, border: `1px solid ${theme.accent}44` }}
+                    >
+                      <div className="flex items-center justify-between text-[10.5px] font-bold uppercase tracking-wider">
+                        <span style={{ color: theme.accent }}>✦ AI Summary</span>
+                        <span style={{ color: theme.muted }}>{doc.summary.modelUsed}</span>
+                      </div>
+                      <p className="text-[13px] leading-relaxed" style={{ color: theme.text }}>
+                        {doc.summary.tldr}
+                      </p>
+                      {doc.summary.bullets.length > 0 && (
+                        <ul
+                          className="space-y-1 text-xs leading-relaxed pl-4 list-disc"
+                          style={{ color: theme.muted }}
+                        >
+                          {doc.summary.bullets.map((b, bi) => (
+                            <li key={bi}>{b}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Article <-> Top Comments Switcher (Reddit & Hacker News) */}
+                  {doc.comments && doc.comments.length > 0 && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="rounded-xl p-1 grid grid-cols-2 gap-1 mt-4"
+                      style={{ background: theme.surface }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setArticleTab('article')}
+                        className="py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                        style={{
+                          background: articleTab === 'article' ? theme.card : 'transparent',
+                          color: articleTab === 'article' ? theme.text : theme.muted
+                        }}
+                      >
+                        Article
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setArticleTab('comments')}
+                        className="py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                        style={{
+                          background: articleTab === 'comments' ? theme.card : 'transparent',
+                          color: articleTab === 'comments' ? theme.text : theme.muted
+                        }}
+                      >
+                        Top Comments ({doc.comments.length})
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Body: Comments OR Paragraphs */}
+              {isArticle && articleTab === 'comments' && doc.comments ? (
+                <div className="space-y-3 font-ios-sans">
+                  {doc.comments.map((c) => (
+                    <div
+                      key={c.id}
+                      className="rounded-2xl p-3.5"
+                      style={{
+                        background: theme.surface,
+                        border: `1px solid ${theme.border}`,
+                        marginLeft: c.depth ? 14 : 0
+                      }}
+                    >
+                      <div className="flex items-center justify-between text-[11px] mb-1.5">
+                        <span className="font-semibold" style={{ color: theme.accent }}>
+                          {c.author}
+                        </span>
+                        {c.points && <span style={{ color: theme.muted }}>{c.points}</span>}
+                      </div>
+                      <p className="text-[13px] leading-relaxed" style={{ color: theme.text }}>
+                        {c.text}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                chapterFlow
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -969,46 +1032,91 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
             pointerEvents: chromeVisible ? 'auto' : 'none'
           }}
         >
-          <div className="flex items-center justify-between text-[11px] mb-1.5">
+          <div className="flex items-center justify-between text-[11px] gap-2 mb-1">
+            {!isPdf && (
+              <button
+                type="button"
+                aria-label={paged ? 'Switch to long scroll' : 'Switch to pages'}
+                onClick={() => chooseFormat(paged ? 'scroll' : 'paged')}
+                className="shrink-0 flex items-center justify-center gap-1.5 rounded-full py-2 px-3 text-xs font-semibold cursor-pointer"
+                style={{ background: chromeTheme.surface, color: chromeTheme.accent }}
+              >
+                {paged ? <BookOpen size={14} /> : <ArrowDown size={14} />}
+                {paged ? 'Pages' : 'Long scroll'}
+                <svg
+                  width="9"
+                  height="13"
+                  viewBox="0 0 9 13"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.3"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M1.7 4.3 4.5 1.5 7.3 4.3M1.7 8.7 4.5 11.5 7.3 8.7" />
+                </svg>
+              </button>
+            )}
             {jumpReturn ? (
               <button
                 type="button"
-                className="font-semibold truncate max-w-[55%] cursor-pointer"
+                className="font-semibold truncate cursor-pointer"
                 style={{ color: chromeTheme.accent }}
                 onClick={() => {
                   jumpTo(jumpReturn.chapterIdx, jumpReturn.pageIdx, jumpReturn.position);
                   setJumpReturn(null);
                 }}
               >
-                ↩ Back to {jumpReturn.label}
+                ↩ Back
               </button>
             ) : (
-              <span className="font-medium truncate max-w-[55%]" style={{ color: chromeTheme.text }}>
-                {isPdf ? doc.title : `${chapter?.number || ''} · ${chapter?.title || doc.title}`}
-              </span>
+              <button
+                type="button"
+                className="font-medium truncate text-left cursor-pointer"
+                title="Open contents"
+                style={{ color: chromeTheme.text }}
+                onClick={() => {
+                  setTocTab('contents');
+                  setActiveSheet('toc');
+                }}
+              >
+                {isPdf || isArticle ? doc.title : chapter?.title}
+              </button>
             )}
-            <span className="tabular-nums shrink-0" style={{ color: chromeTheme.muted }}>
-              {isPdf
-                ? `Page ${doc.currentPage + 1}/${doc.totalPages} · ${doc.progressPct}%`
-                : paged
-                  ? `Page ${safeChapterPage + 1}/${pageCount} · ${doc.progressPct}%`
-                  : `${doc.progressPct}%`}
+            <span className="tabular-nums shrink-0" style={{ color: chromeTheme.muted }} data-level>
+              {isPdf || paged ? 'Page ' + (doc.currentPage + 1) + '/' + doc.totalPages + ' · ' : ''}
+              {doc.progressPct}%
             </span>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              aria-label={isPdf || paged ? "Previous page" : "Previous chapter"}
+              aria-label={isPdf || paged ? 'Previous page' : 'Scroll up'}
               onClick={() => handleTurnPage(-1)}
-              className="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer"
+              className="w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer"
               style={{ background: chromeTheme.surface, color: chromeTheme.text }}
             >
               <ChevronLeft size={15} />
             </button>
             <input
               type="range"
-              aria-label={isPdf || paged ? "Page" : "Chapter"}
+              aria-label={isPdf || paged ? 'Page' : 'Reading progress'}
+              aria-valuetext={
+                isPdf || paged
+                  ? 'Page ' + (doc.currentPage + 1) + ' of ' + doc.totalPages
+                  : doc.progressPct + ' percent'
+              }
+              data-page={doc.currentPage + 1}
+              data-pages={doc.totalPages}
+              onKeyDown={(e) => {
+                if (isPdf) return;
+                const keys = ['ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp'];
+                if (keys.includes(e.key)) {
+                  e.preventDefault();
+                  handleTurnPage(['ArrowLeft', 'ArrowDown'].includes(e.key) ? -1 : 1);
+                }
+              }}
               min={1}
               max={Math.max(1, sliderCount)}
               value={sliderIndex + 1}
@@ -1017,22 +1125,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                 const val = Number(e.target.value) - 1;
                 if (isPdf) {
                   showPdfPage(val);
-                } else if (paged) {
-                  navigate(chapterIdx, { page: val });
                 } else {
-                  navigate(val);
+                  seekRatio(val / 10000);
                 }
               }}
-              className="ios-slider flex-1"
+              className="ios-slider reading-progress flex-1 min-w-0"
               style={{
-                background: `linear-gradient(to right, ${chromeTheme.accent} ${sliderFill}, ${chromeTheme.border} ${sliderFill})`
+                background: `linear-gradient(to right, ${chromeTheme.accent} ${sliderFill}, ${chromeTheme.border} ${sliderFill}) center / 100% 4px no-repeat`
               }}
             />
             <button
               type="button"
-              aria-label={isPdf || paged ? "Next page" : "Next chapter"}
+              aria-label={isPdf || paged ? 'Next page' : 'Scroll down'}
               onClick={() => handleTurnPage(1)}
-              className="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer"
+              className="w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer"
               style={{ background: chromeTheme.surface, color: chromeTheme.text }}
             >
               <ChevronRight size={15} />
@@ -1193,7 +1299,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                     </button>
 
                     {/* PDF Zoom */}
-                    <div className="rounded-2xl p-3" style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}>
+                    <div
+                      className="rounded-2xl p-3"
+                      style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                    >
                       <div className="text-[11px] font-medium mb-2" style={{ color: chromeTheme.muted }}>
                         Page Zoom
                       </div>
@@ -1222,22 +1331,28 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                       const activeMode = effectiveReadMode(doc);
                       return (
                         <>
+                          <div className="flex justify-between text-xs px-1">
+                            <strong>Reading format</strong>
+                            <span style={{ color: chromeTheme.muted }}>
+                              {isArticle ? 'This article' : 'This book'}
+                            </span>
+                          </div>
                           <div
                             className="rounded-2xl p-1 grid grid-cols-2 gap-1"
                             style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
                           >
-                            {(['scroll', 'paged'] as const).map((m) => (
+                            {(['paged', 'scroll'] as const).map((m) => (
                               <button
                                 key={m}
                                 type="button"
-                                onClick={() => setDocumentReadMode(doc.id, m)}
+                                onClick={() => chooseFormat(m)}
                                 className="py-2 rounded-xl text-xs font-semibold cursor-pointer"
                                 style={{
                                   background: activeMode === m ? chromeTheme.accent : 'transparent',
                                   color: activeMode === m ? '#fff' : chromeTheme.text
                                 }}
                               >
-                                {m === 'scroll' ? 'Long Read' : 'Swipe Pages'}
+                                {m === 'scroll' ? 'Long scroll' : 'Pages'}
                               </button>
                             ))}
                           </div>
@@ -1245,7 +1360,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                           <p className="px-1 text-xs" style={{ color: chromeTheme.muted }}>
                             {activeMode === 'paged'
                               ? 'Swipe left to turn a page or right to go back. You can also tap either edge.'
-                              : 'Scroll continuously through the text. Switch to Swipe Pages anytime while keeping your spot.'}
+                              : 'Scroll through the entire text. Switch back to Pages without losing your place.'}
                           </p>
                         </>
                       );
@@ -1299,7 +1414,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                     </div>
 
                     {/* Typeface */}
-                    <div className="rounded-2xl p-2.5" style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}>
+                    <div
+                      className="rounded-2xl p-2.5"
+                      style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                    >
                       <div className="grid grid-cols-2 gap-1.5">
                         {(Object.keys(FONT_MAP) as FontFamilyId[]).map((fid) => (
                           <button
@@ -1308,7 +1426,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                             onClick={() => updateSettings({ fontFamily: fid })}
                             className={`${FONT_MAP[fid].className} py-2 px-3 rounded-xl text-xs font-medium text-left cursor-pointer`}
                             style={{
-                              background: settings.fontFamily === fid ? chromeTheme.accent : chromeTheme.surface,
+                              background:
+                                settings.fontFamily === fid ? chromeTheme.accent : chromeTheme.surface,
                               color: settings.fontFamily === fid ? '#fff' : chromeTheme.text
                             }}
                           >
@@ -1320,7 +1439,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
 
                     {/* Spacing & Margins */}
                     <div className="grid grid-cols-2 gap-2">
-                      <div className="rounded-2xl p-2.5" style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}>
+                      <div
+                        className="rounded-2xl p-2.5"
+                        style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                      >
                         <div className="text-[11px] font-medium mb-1.5" style={{ color: chromeTheme.muted }}>
                           Spacing
                         </div>
@@ -1332,7 +1454,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                               onClick={() => updateSettings({ lineHeight: lh })}
                               className="flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
                               style={{
-                                background: settings.lineHeight === lh ? chromeTheme.accent : chromeTheme.surface,
+                                background:
+                                  settings.lineHeight === lh ? chromeTheme.accent : chromeTheme.surface,
                                 color: settings.lineHeight === lh ? '#fff' : chromeTheme.text
                               }}
                             >
@@ -1341,7 +1464,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                           ))}
                         </div>
                       </div>
-                      <div className="rounded-2xl p-2.5" style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}>
+                      <div
+                        className="rounded-2xl p-2.5"
+                        style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                      >
                         <div className="text-[11px] font-medium mb-1.5" style={{ color: chromeTheme.muted }}>
                           Margins
                         </div>
@@ -1372,7 +1498,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
             {activeSheet === 'toc' && (
               <div className="flex flex-col flex-1 min-h-0">
                 <div className="flex items-center justify-between mb-3 shrink-0">
-                  <div className="min-w-0">
+                  <div className="flex-1 min-w-0">
                     <h3 className="text-[15px] font-semibold truncate" style={{ color: chromeTheme.text }}>
                       {doc.title}
                     </h3>
@@ -1380,7 +1506,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                       {doc.author}
                     </div>
                   </div>
+                  <ReaderShelfActions doc={doc} />
                   <button
+                    aria-label="Close contents"
                     type="button"
                     onClick={() => setActiveSheet(null)}
                     className="w-7 h-7 rounded-full flex items-center justify-center cursor-pointer"
@@ -1443,7 +1571,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                                 Page {idx + 1}
                               </div>
                               <div className="text-[10px] truncate mt-1" style={{ color: chromeTheme.muted }}>
-                                {outlineEntry?.title || doc.chapters[idx]?.paragraphs[0]?.text?.slice(0, 32) || 'PDF Sheet'}
+                                {outlineEntry?.title ||
+                                  doc.chapters[idx]?.paragraphs[0]?.text?.slice(0, 32) ||
+                                  'PDF Sheet'}
                               </div>
                             </button>
                           );
@@ -1461,6 +1591,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                           }}
                           className="w-full text-left px-3.5 py-3 rounded-2xl flex items-center justify-between gap-2 cursor-pointer"
                           style={{
+                            paddingLeft: 14 + Math.min(ch.depth ?? 0, 4) * 12,
                             background: chromeTheme.dark ? '#2C2C2E' : '#fff',
                             border: `1px solid ${doc.currentChapter === idx ? chromeTheme.accent : chromeTheme.border}`
                           }}
@@ -1468,16 +1599,25 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                           <div className="min-w-0">
                             <div
                               className="text-[10.5px] font-semibold uppercase"
-                              style={{ color: doc.currentChapter === idx ? chromeTheme.accent : chromeTheme.muted }}
+                              style={{
+                                color: doc.currentChapter === idx ? chromeTheme.accent : chromeTheme.muted
+                              }}
                             >
                               {ch.number}
                             </div>
-                            <div className="text-xs font-semibold truncate mt-0.5" style={{ color: chromeTheme.text }}>
+                            <div
+                              className="text-xs font-semibold truncate mt-0.5"
+                              style={{ color: chromeTheme.text }}
+                            >
                               {ch.title}
                             </div>
                           </div>
                           <span className="text-[11px] shrink-0" style={{ color: chromeTheme.muted }}>
-                            {ch.readTime}
+                            {starts[idx] == null
+                              ? ch.readTime
+                              : paged
+                                ? 'Page ' + starts[idx]
+                                : starts[idx] + '%'}
                           </span>
                         </button>
                       ))
@@ -1487,7 +1627,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                     (docBookmarks.length === 0 ? (
                       <div
                         className="rounded-2xl p-6 text-center text-xs"
-                        style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff', color: chromeTheme.muted }}
+                        style={{
+                          background: chromeTheme.dark ? '#2C2C2E' : '#fff',
+                          color: chromeTheme.muted
+                        }}
                       >
                         No bookmarks in this document yet.
                       </div>
@@ -1529,7 +1672,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                     (docHighlights.length === 0 ? (
                       <div
                         className="rounded-2xl p-6 text-center text-xs"
-                        style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff', color: chromeTheme.muted }}
+                        style={{
+                          background: chromeTheme.dark ? '#2C2C2E' : '#fff',
+                          color: chromeTheme.muted
+                        }}
                       >
                         Tap any paragraph to highlight or attach a personal note.
                       </div>
@@ -1539,18 +1685,33 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                           key={hl.id}
                           onClick={() => {
                             saveReturnPoint();
-                            const paragraph = doc.chapters[hl.chapterIdx]?.paragraphs.findIndex(p => p.id === hl.paraId);
-                            jumpTo(hl.chapterIdx, hl.pageIdx, paragraph >= 0 ? { paragraph, offset: 0 } : undefined);
+                            const paragraph = doc.chapters[hl.chapterIdx]?.paragraphs.findIndex(
+                              (p) => p.id === hl.paraId
+                            );
+                            jumpTo(
+                              hl.chapterIdx,
+                              hl.pageIdx,
+                              paragraph >= 0 ? { paragraph, offset: 0 } : undefined
+                            );
                             setActiveSheet(null);
                           }}
                           className="rounded-2xl p-3.5 cursor-pointer"
                           style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
                         >
-                          <p className="font-ios-serif text-xs leading-relaxed" style={{ color: chromeTheme.text }}>
+                          <p
+                            className="font-ios-serif text-xs leading-relaxed"
+                            style={{ color: chromeTheme.text }}
+                          >
                             “{hl.text}”
                           </p>
                           {hl.note && (
-                            <div className="mt-2 pt-2 text-xs" style={{ borderTop: `1px solid ${chromeTheme.border}`, color: chromeTheme.accent }}>
+                            <div
+                              className="mt-2 pt-2 text-xs"
+                              style={{
+                                borderTop: `1px solid ${chromeTheme.border}`,
+                                color: chromeTheme.accent
+                              }}
+                            >
                               Note: {hl.note}
                             </div>
                           )}
@@ -1580,7 +1741,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
 
                 <div
                   className="flex items-center gap-2 rounded-xl px-3 py-2 mb-3 shrink-0"
-                  style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff', border: `1px solid ${chromeTheme.border}` }}
+                  style={{
+                    background: chromeTheme.dark ? '#2C2C2E' : '#fff',
+                    border: `1px solid ${chromeTheme.border}`
+                  }}
                 >
                   <Search size={15} style={{ color: chromeTheme.muted }} />
                   <input
@@ -1619,7 +1783,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                         <div className="text-[11px] font-semibold mb-1" style={{ color: chromeTheme.accent }}>
                           {m.label}
                         </div>
-                        <p className="font-ios-serif text-xs line-clamp-3" style={{ color: chromeTheme.text }}>
+                        <p
+                          className="font-ios-serif text-xs line-clamp-3"
+                          style={{ color: chromeTheme.text }}
+                        >
                           {m.text}
                         </p>
                       </button>

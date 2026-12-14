@@ -1,0 +1,251 @@
+.shelf-filters {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.shelf-filters button,
+.shelf-row,
+.shelf-sheet input {
+  background: var(--panel);
+  border-radius: 15px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 46px;
+  padding: 0 13px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.shelf-filters button {
+  box-shadow: inset 0 0 0 1px var(--stroke);
+  font-size: 13px;
+}
+.shelf-filters button[aria-pressed='true'] {
+  background: #ff375f17;
+  box-shadow: inset 0 0 0 1px #ff375f60;
+}
+.shelf-filters button[data-current='true'] {
+  background: var(--tint);
+  box-shadow: inset 0 0 0 1px var(--blue);
+}
+.shelf-filters small,
+.shelf-sheet small {
+  color: var(--dim);
+  font-size: 13px;
+  font-weight: 400;
+  margin-left: auto;
+}
+.shelf-filters button,
+.shelf-actions button,
+.shelf-sheet button {
+  cursor: pointer;
+}
+.shelf-actions {
+  position: absolute;
+  right: 5px;
+  top: 5px;
+  z-index: 11;
+  background: #10121b80;
+  color: white;
+  border-radius: 20px;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  display: flex;
+}
+.shelf-actions button {
+  width: 39px;
+  height: 37px;
+  display: grid;
+  place-items: center;
+}
+.shelf-actions button:active {
+  transform: scale(0.9);
+}
+.shelf-dialog {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  background: #0c111e55;
+  color: inherit;
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+}
+.shelf-dialog[open] {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+.shelf-dialog::backdrop {
+  background: transparent;
+}
+.shelf-sheet {
+  max-height: 86%;
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 560px);
+  background: var(--back);
+  padding: 10px 17px max(22px, env(safe-area-inset-bottom));
+  border-radius: 26px 26px 0 0;
+  box-shadow: 0 -3px 24px #0d1c3726;
+}
+.shelf-sheet .save,
+.shelf-sheet .back {
+  color: var(--blue);
+  font-weight: 600;
+  font-size: 15px;
+  min-height: 38px;
+}
+.shelf-sheet .save:disabled {
+  opacity: 0.45;
+}
+.shelf-sheet input {
+  width: 100%;
+  font-size: 16px;
+  font-weight: 400;
+  color: inherit;
+}
+.shelf-group {
+  overflow: hidden;
+  border-radius: 16px;
+  background: var(--panel);
+}
+.shelf-group > * + * {
+  border-top: 1px solid var(--stroke);
+}
+.shelf-row {
+  width: 100%;
+  text-align: left;
+  min-height: 52px;
+  gap: 12px;
+  padding: 9px 14px;
+  font-weight: 500;
+  font-size: 15px;
+}
+.shelf-row b {
+  font-weight: 600;
+  font-size: 14px;
+}
+.shelf-row svg {
+  flex-shrink: 0;
+}
+.shelf-row-group {
+  display: flex;
+  align-items: center;
+}
+.shelf-row-group .shelf-row {
+  flex: 1;
+  min-width: 0;
+}
+.shelf-row-group .edit {
+  width: 48px;
+  display: grid;
+  place-items: center;
+  min-height: 46px;
+  color: var(--dim);
+}
+.shelf-group .shelf-row {
+  border-radius: 0;
+}
+.shelf-row:active {
+  background: var(--tint);
+}
+.shelf-sheet .new {
+  color: var(--blue);
+  font-weight: 600;
+}
+.shelf-sheet .danger {
+  color: #ed354a;
+}
+@media (max-width: 360px) {
+  .shelf-filters button {
+    padding-inline: 8px;
+    gap: 5px;
+    font-size: 12px;
+  }
+  .shelf-actions button {
+    width: 32px;
+  }
+}
+.reader-shelf {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+  margin: 0 8px 0 auto;
+}
+.reader-shelf button {
+  display: grid;
+  place-items: center;
+  width: 37px;
+  height: 40px;
+  cursor: pointer;
+}
+.collection-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  width: 48px;
+  height: 42px;
+  flex-shrink: 0;
+}
+.collection-icon > span {
+  width: 28px;
+  position: absolute;
+  top: 2px;
+  left: 0;
+}
+.collection-icon > span:only-child {
+  left: 9px;
+}
+.collection-icon > span:nth-child(2) {
+  left: 10px;
+  transform: rotate(5deg);
+}
+.collection-icon > span:nth-child(3) {
+  left: 19px;
+  transform: rotate(10deg);
+}
+.collection-icon .book-cover {
+  border-radius: 4px;
+  box-shadow:
+    0 1px 4px #0002,
+    0 0 0 1px #fff6;
+}
+.shelf-actions {
+  background: #151724a8;
+}
+.shelf-dialog .shelf-group .shelf-row {
+  padding-block: 10px;
+}
+.shelf-row-group .edit {
+  width: 44px;
+  height: 50px;
+}
+.shelf-sheet .danger {
+  font-size: 14px;
+}
+.shelf-filters {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.shelf-filters button {
+  min-width: 0;
+}
+.shelf-filters button svg {
+  flex-shrink: 0;
+}
+@media (max-width: 353px) {
+  .shelf-filters button svg:last-child {
+    display: none;
+  }
+  .shelf-filters button {
+    gap: 4px;
+  }
+  .shelf-filters small {
+    font-size: 11px;
+  }
+}

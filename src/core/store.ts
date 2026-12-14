@@ -1,3 +1,5 @@
+import { restoreShelves, useShelves } from './shelves';
+import { prepareCover } from '../platform/cover';
 import { create } from 'zustand';
 import { storageAdapter } from '../platform/storage';
 import { AI_PROVIDER_PRESETS } from './aiClient';
@@ -105,12 +107,14 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
 
   hydrate: async () => {
     if (get().hydrated) return;
-    const [documents, highlights, bookmarks, savedSettings] = await Promise.all([
+    const [documents, highlights, bookmarks, savedSettings, shelves] = await Promise.all([
       storageAdapter.loadAllDocuments(),
       storageAdapter.loadHighlights(),
       storageAdapter.loadBookmarks(),
-      storageAdapter.loadSettings()
+      storageAdapter.loadSettings(),
+      storageAdapter.loadShelves()
     ]);
+    restoreShelves(shelves, new Set(documents.map(doc => doc.id)));
 
     const mergedSettings: ReaderSettings = {
       ...DEFAULT_SETTINGS,
@@ -160,6 +164,7 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
   setLibraryFilter: (libraryFilter) => set({ libraryFilter }),
 
   addDocument: async (doc, binaryBlob) => {
+    await prepareCover(doc);
     if (binaryBlob) {
       await storageAdapter.saveBinaryBlob(doc.id, binaryBlob.buffer, binaryBlob.mimeType);
     }
@@ -171,6 +176,7 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
 
   deleteDocument: async (id) => {
     await storageAdapter.deleteDocument(id);
+    useShelves.getState().forget(id);
     const { highlights, bookmarks, documents, activeDocId, libraryFilter } = get();
     const remainingDocs = documents.filter((d) => d.id !== id);
     const remHl = highlights.filter((h) => h.docId !== id);

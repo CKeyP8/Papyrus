@@ -291,7 +291,7 @@ async function fetchXDirect(rawUrl: string, idPrefix: string): Promise<PapyrusDo
     currentChapter: 0,
     currentPage: 0,
     totalPages: 1,
-    progressPct: 1,
+    progressPct: 0,
     chapters: [
       {
         id: `${idPrefix}-ch-0`,
@@ -399,7 +399,7 @@ async function fetchHackerNewsDirect(rawUrl: string, idPrefix: string, workerUrl
     currentChapter: 0,
     currentPage: 0,
     totalPages: 1,
-    progressPct: 1,
+    progressPct: 0,
     chapters: [
       {
         id: `${idPrefix}-ch-0`,
@@ -501,7 +501,7 @@ async function fetchRedditDirect(rawUrl: string, idPrefix: string): Promise<Papy
     currentChapter: 0,
     currentPage: 0,
     totalPages: 1,
-    progressPct: 1,
+    progressPct: 0,
     chapters: [
       {
         id: `${idPrefix}-ch-0`,
@@ -746,7 +746,7 @@ function buildArticleDoc(
     currentChapter: 0,
     currentPage: 0,
     totalPages: 1,
-    progressPct: 1,
+    progressPct: 0,
     chapters: [
       {
         id: `${id}-ch-0`,

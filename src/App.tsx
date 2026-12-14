@@ -1,3 +1,5 @@
+import { CollectionsSheet } from './components/Collections';
+import { useShelves } from './core/shelves';
 import React, { useEffect, useState } from 'react';
 import { AddSheet } from './components/AddSheet';
 import { LibraryView } from './components/LibraryView';
@@ -61,6 +63,8 @@ export function App() {
       });
   }, [hydrated]);
 
+  const sheet = useShelves((s) => s.sheet);
+  const dark = settings.theme === 'quiet' || settings.theme === 'oled';
   const activeDoc = documents.find((d) => d.id === activeDocId) || null;
   const theme = READING_THEMES[settings.theme];
 
@@ -77,7 +81,21 @@ export function App() {
   }
 
   return (
-    <div className="h-full w-full relative overflow-hidden">
+    <div
+      className="h-full w-full relative overflow-hidden"
+      style={
+        {
+          '--back': dark ? '#17171a' : '#F2F2F7',
+          '--panel': dark ? '#27272b' : '#FFF',
+          '--stroke': dark ? '#ffffff24' : '#00000014',
+          '--blue': dark ? '#409fff' : '#007aff',
+          '--tint': dark ? '#0a84ff36' : '#007aff15',
+          '--dim': dark ? '#b6b6bf' : '#696970',
+          color: dark ? '#fff' : '#1C1C1E'
+        } as React.CSSProperties
+      }
+    >
+      {sheet && <CollectionsSheet />}
       {view === 'reader' && activeDoc ? (
         <ReaderView key={activeDoc.id} doc={activeDoc} />
       ) : (
