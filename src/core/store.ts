@@ -149,8 +149,8 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
     );
     const found = docs.find((d) => d.id === id);
     if (!found) return;
-    const { currentChapter, currentPage, totalPages, progressPct, position, readMode, lastOpenedAt } = found;
-    storageAdapter.saveProgress(id, { currentChapter, currentPage, totalPages, progressPct, position, readMode, lastOpenedAt })
+    const { currentChapter, currentPage, totalPages, progressPct, position, readMode, pageOffset, lastOpenedAt } = found;
+    storageAdapter.saveProgress(id, { currentChapter, currentPage, totalPages, progressPct, position, readMode, pageOffset, lastOpenedAt })
       .catch(() => get().showToast('Could not save reading progress'));
     set({
       documents: docs.sort((a, b) => b.lastOpenedAt - a.lastOpenedAt),
@@ -226,6 +226,7 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
       totalPages: target.totalPages,
       progressPct: target.progressPct,
       position: target.position,
+      pageOffset: target.pageOffset,
       readMode,
       lastOpenedAt: Math.max(Date.now(), (target.lastOpenedAt || 0) + 1)
     };

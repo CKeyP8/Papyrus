@@ -2,9 +2,16 @@ import type { PapyrusDocument, ReaderSettings, TextPosition } from './types';
 
 export const chapterStart: TextPosition = { paragraph: -1, offset: 0 };
 
-/** EPUBs default to horizontal swipe Pages; articles default to Long Read scroll. */
-export function effectiveReadMode(doc: Pick<PapyrusDocument, 'kind' | 'readMode'>): 'paged' | 'scroll' {
-  return doc.readMode ?? (doc.kind === 'article' ? 'scroll' : 'paged');
+/**
+ * EPUBs and PDFs default to Pages; articles default to Long scroll.
+ * `pdfFallback` carries the old app-wide PDF layout for PDFs saved before
+ * the format became a per-document choice.
+ */
+export function effectiveReadMode(
+  doc: Pick<PapyrusDocument, 'kind' | 'readMode'>,
+  pdfFallback: 'paged' | 'scroll' = 'paged'
+): 'paged' | 'scroll' {
+  return doc.readMode ?? (doc.kind === 'article' ? 'scroll' : doc.kind === 'pdf' ? pdfFallback : 'paged');
 }
 
 // The previous reader stored only the index of a fixed-size group of paragraphs.

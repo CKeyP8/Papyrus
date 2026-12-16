@@ -1,8 +1,10 @@
-// Run after npm run build, with Google Chrome and playwright-core available.
+// Run after npm run build, with playwright-core available.
+// Chrome by default; set BROWSER=webkit to use Playwright's WebKit (the engine behind iOS Safari).
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const JSZip = require('jszip');
-const { chromium } = require('playwright-core');
+const { chromium, webkit } = require('playwright-core');
+const useWebkit = process.env.BROWSER === 'webkit';
 
 async function sampleBook() {
   const zip = new JSZip();
@@ -33,15 +35,43 @@ async function sampleBook() {
   };
 }
 
+async function samplePdf(pages = 12) {
+  // A small hand-written PDF. Every fourth page is landscape so pages differ in height.
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', null, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  const kids = [];
+  for (let i = 0; i < pages; i++) {
+    const [w, h] = i % 4 === 3 ? [792, 612] : [612, 792];
+    const text = `BT /F1 36 Tf 72 ${h - 120} Td (Sheet ${i + 1}) Tj ET`;
+    objects.push(`<< /Length ${text.length} >>\nstream\n${text}\nendstream`);
+    const content = objects.length;
+    objects.push(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Resources << /Font << /F1 3 0 R >> >> /Contents ${content} 0 R >>`
+    );
+    kids.push(`${objects.length} 0 R`);
+  }
+  objects[1] = `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${pages} >>`;
+  let body = '%PDF-1.4\n';
+  const offsets = objects.map((obj, i) => {
+    const at = body.length;
+    body += `${i + 1} 0 obj\n${obj}\nendobj\n`;
+    return at;
+  });
+  const xref = body.length;
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  body += offsets.map((o) => String(o).padStart(10, '0') + ' 00000 n \n').join('');
+  body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  return { name: 'sheets.pdf', mimeType: 'application/pdf', buffer: Buffer.from(body, 'latin1') };
+}
+
 async function reader(t) {
   const { preview } = await import('vite');
   const server = await preview({ configFile: false, preview: { host: '127.0.0.1', port: 0 } });
   t.after(() => server.close());
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = useWebkit ? await webkit.launch() : await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());
   const page = await browser.newPage({
     viewport: { width: 390, height: 844 },
-    isMobile: true,
+    isMobile: !useWebkit,
     hasTouch: true
   });
   const errors = [];
@@ -56,38 +86,88 @@ async function reader(t) {
   const click = (name) => button(name).click();
   const view = page.locator('.text-viewport');
   const slider = page.locator('.reading-progress');
-  const offset = () => view.evaluate((el) => [el.scrollLeft, el.scrollTop]);
+  const scrollTop = () => view.evaluate((el) => el.scrollTop);
+  const settle = () => page.waitForTimeout(300);
   const position = () =>
     slider.evaluate((el) => ({
       page: Number(el.dataset.page),
       total: Number(el.dataset.pages),
       progress: Number(el.value)
     }));
+  /** The character at the top-left of the reading area. */
+  const caret = () =>
+    view.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      for (let y = box.top + 2; y < box.bottom; y += 3) {
+        for (const x of [box.left + 2, box.left + 24, box.left + 60]) {
+          const r = document.caretRangeFromPoint(x, y);
+          const node = r?.startContainer;
+          const block = node?.parentElement?.closest('[data-paragraph]');
+          if (node?.nodeType === 3 && block && el.contains(block) && node.parentElement.closest('[data-text]'))
+            return {
+              chapter: block.closest('[data-chapter]')?.dataset.chapter,
+              paragraph: block.dataset.paragraph,
+              offset: r.startOffset
+            };
+        }
+      }
+      return null;
+    });
+  /** Whether a character is fully inside the reading area. */
+  const shows = (c, partial = false) =>
+    view.evaluate((el, [c, partial]) => {
+      const text = el.querySelector(
+        `[data-chapter="${c.chapter}"] [data-paragraph="${c.paragraph}"] [data-text]`
+      )?.firstChild;
+      if (!text) return false;
+      const range = document.createRange();
+      range.setStart(text, c.offset);
+      range.setEnd(text, c.offset + 1);
+      const r = range.getClientRects()[0];
+      const box = el.getBoundingClientRect();
+      if (partial) return !!r && r.bottom > box.top && r.top < box.bottom;
+      return !!r && r.left >= box.left - 1 && r.right <= box.right + 1 && r.top >= box.top - 1 && r.bottom <= box.bottom + 1;
+    }, [c, partial]);
+  async function swipe(from, to, dy = 0) {
+    await page.evaluate(
+      ([from, to, dy]) => {
+        const el = document.querySelector('.reader-body');
+        // Desktop WebKit has no Touch constructor; React only reads these fields.
+        const touch = (x, y) => ({ identifier: 1, target: el, clientX: x, clientY: y });
+        const fire = (type, x, y, active) => {
+          const event = new Event(type, { bubbles: true, cancelable: true });
+          Object.defineProperty(event, 'touches', { value: active ? [touch(x, y)] : [] });
+          Object.defineProperty(event, 'changedTouches', { value: [touch(x, y)] });
+          el.dispatchEvent(event);
+        };
+        fire('touchstart', from, 320, true);
+        fire('touchmove', to, 320 + dy, true);
+        fire('touchend', to, 320 + dy, false);
+      },
+      [from, to, dy]
+    );
+    await page.waitForTimeout(120);
+  }
   const contents = () => page.getByTitle('Contents, Bookmarks & Notes').click();
   async function upload(book) {
     await click('Add');
     await click('iPhone Files');
     await page.locator('input[type=file]').setInputFiles(book);
-    await view.waitFor();
+    await page.locator('.text-viewport, [data-pdf-page]').first().waitFor();
   }
-  return { page, view, slider, position, button, click, offset, contents, upload, errors };
+  return { page, view, slider, position, button, click, scrollTop, settle, caret, shows, swipe, contents, upload, errors };
 }
 
-test('whole-book pagination, touch, chapter boundaries, offline resume and long scroll', async (t) => {
-  const { page, view, slider, position, click, offset, upload, contents, errors } = await reader(t);
-  const touch = await page.context().newCDPSession(page);
-  async function swipe(from, to, dy = 0) {
-    const send = (type, touchPoints) => touch.send('Input.dispatchTouchEvent', { type, touchPoints });
-    await send('touchStart', [{ x: from, y: 320 }]);
-    await send('touchMove', [{ x: to, y: 320 + dy }]);
-    await send('touchEnd', []);
-    await page.waitForTimeout(100);
-  }
+test('pages across chapters, touch, offline resume and exact format round trips', async (t) => {
+  const { page, view, slider, position, click, scrollTop, settle, caret, shows, swipe, upload, contents, errors } =
+    await reader(t);
   const resume = async () => {
     await page.getByText('Continue Reading', { exact: true }).click();
     await view.waitFor();
+    await settle();
   };
   await upload(await sampleBook());
+  await settle();
   const start = await position();
   assert.equal(start.page, 1);
   assert.ok(start.total > 6);
@@ -98,51 +178,204 @@ test('whole-book pagination, touch, chapter boundaries, offline resume and long 
   assert.ok(third.progress > start.progress);
   await swipe(195, 190, 170);
   assert.deepEqual(await position(), third);
-  const coords = await offset();
-  assert.ok(coords[0] > 0);
+  const line = await caret();
+  assert.ok(line && Number(line.paragraph) > 0);
   await click('Library');
   await resume();
-  assert.deepEqual(await offset(), coords);
+  assert.deepEqual(await position(), third);
+  assert.deepEqual(await caret(), line);
   await page.context().setOffline(true);
   await page.reload();
   await resume();
   assert.deepEqual(await position(), third);
-  assert.deepEqual(await offset(), coords);
+  assert.deepEqual(await caret(), line);
+
+  // Chapter boundaries in both directions.
   await contents();
   await page.locator('.anim-sheet').getByText('The headland', { exact: true }).click();
   const second = await position();
   assert.ok(second.page > third.page && second.page <= start.total);
+  assert.equal((await caret()).chapter, '1');
   await swipe(55, 307);
   const lastInFirst = await position();
   assert.equal(lastInFirst.page, second.page - 1);
-  assert.ok(lastInFirst.progress < second.progress);
+  assert.equal((await caret()).chapter, '0');
   await swipe(307, 55);
   assert.deepEqual(await position(), second);
   await slider.press('End');
-  assert.deepEqual(await position(), { page: start.total, total: start.total, progress: 10001 });
+  const end = await position();
+  assert.deepEqual(end, { page: end.total, total: end.total, progress: 10001 });
   await slider.press('Home');
-  assert.deepEqual(await position(), start);
+  assert.equal((await position()).page, 1);
+
+  // Long scroll keeps its exact offset through the library, reloads and Pages.
   await click('Switch to long scroll');
   await view.evaluate((el) => (el.scrollTop = 2117));
+  await settle();
   await click('Library');
   await resume();
-  assert.deepEqual(await offset(), [0, 2117]);
-  const firstScroll = await position();
+  assert.equal(await scrollTop(), 2117);
   await view.evaluate((el) => {
     el.scrollTop = 4111;
     window.dispatchEvent(new Event('pagehide'));
   });
   await page.reload();
   await resume();
-  assert.deepEqual(await offset(), [0, 4111]);
-  const nextScroll = await position();
-  assert.ok(nextScroll.progress > firstScroll.progress);
+  assert.equal(await scrollTop(), 4111);
+  const top = await caret();
   await page.getByTitle('Themes & Typography').click();
   await click('Pages');
   assert.ok((await position()).page > 1);
-  assert.ok(Math.abs((await position()).progress - nextScroll.progress) < 5);
+  assert.ok(await shows(top), 'the line at the top of Long scroll is on the page');
   await click('Switch to long scroll');
-  assert.deepEqual(await offset(), [0, 4111]);
+  assert.equal(await scrollTop(), 4111);
+
+  // Many round trips, from anywhere in the book.
+  for (const y of [350, 1290, 2604, 3333, 5020]) {
+    await view.evaluate((el, y) => (el.scrollTop = Math.min(y, el.scrollHeight - el.clientHeight)), y);
+    await settle();
+    const at = await scrollTop();
+    const first = await caret();
+    await click('Switch to pages');
+    assert.ok(await shows(first), `Pages shows the line from offset ${at}`);
+    await click('Switch to long scroll');
+    assert.equal(await scrollTop(), at, `Long scroll returns to ${at}`);
+  }
+
+  // Changing the text size keeps the same line in both formats.
+  await view.evaluate((el) => (el.scrollTop = 2900));
+  await settle();
+  const kept = await caret();
+  const typography = () => page.getByTitle('Themes & Typography').click();
+  const close = async () => {
+    await page.keyboard.press('Escape');
+    await settle();
+  };
+  await typography();
+  await click('A+');
+  await click('A+');
+  await close();
+  const after = await view.evaluate((el) => el.scrollTop);
+  assert.ok(await shows(kept, true), `Long scroll keeps the line after a size change (${after})`);
+  await typography();
+  await click('Pages');
+  await settle();
+  assert.ok(await shows(kept, true), 'Pages shows the line after a size change in Long scroll');
+  await typography();
+  await click('A−');
+  await close();
+  assert.ok(await shows(kept), 'Pages keeps the line after a size change');
+  assert.deepEqual(errors, []);
+});
+
+async function longBook(chapters = 40) {
+  const zip = new JSZip();
+  zip.file('mimetype', 'application/epub+zip');
+  zip.file('META-INF/container.xml', '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>');
+  const ids = Array.from({ length: chapters }, (_, i) => 'c' + i);
+  zip.file(
+    'book.opf',
+    `<package><metadata><title>Long Tides</title><creator>Ines Moreau</creator></metadata><manifest>${ids
+      .map((id) => `<item id="${id}" href="${id}.html"/>`)
+      .join('')}</manifest><spine>${ids.map((id) => `<itemref idref="${id}"/>`).join('')}</spine></package>`
+  );
+  const line = 'The tide came in over the flats and every channel filled with light before the gulls returned. ';
+  ids.forEach((id, i) =>
+    zip.file(
+      id + '.html',
+      `<body><h1>Tide ${i + 1}</h1>` +
+        Array.from({ length: 6 + (i % 5) * 3 }, (_, k) => `<p>Tide ${i + 1}.${k}. ${line.repeat(2 + ((i + k) % 4))}</p>`).join('') +
+        '</body>'
+    )
+  );
+  return { name: 'tides.epub', mimeType: 'application/epub+zip', buffer: await zip.generateAsync({ type: 'nodebuffer' }) };
+}
+
+test('long book: page numbers become exact and run continuously across chapters', async (t) => {
+  const { page, slider, position, click, caret, upload, errors } = await reader(t);
+  await upload(await longBook(40));
+  const began = Date.now();
+  // Background measuring finishes when the total stops changing.
+  let total = 0;
+  for (let stable = 0; stable < 5; ) {
+    await page.waitForTimeout(200);
+    const now = (await position()).total;
+    stable = now === total ? stable + 1 : 0;
+    total = now;
+  }
+  const measuredIn = Date.now() - began;
+  assert.ok(measuredIn < 15000, `measured 40 chapters in ${measuredIn}ms`);
+  await slider.press('End');
+  const end = await position();
+  assert.equal(end.page, end.total);
+  await slider.press('Home');
+  let previous = await position();
+  let chapter = (await caret()).chapter;
+  let crossed = 0;
+  for (let i = 0; i < 60; i++) {
+    await click('Next page');
+    const now = await position();
+    assert.equal(now.page, previous.page + 1, `page ${previous.page} is followed by ${previous.page + 1}`);
+    assert.equal(now.total, previous.total);
+    const c = (await caret()).chapter;
+    if (c !== chapter) crossed++;
+    chapter = c;
+    previous = now;
+  }
+  assert.ok(crossed >= 3, `crossed ${crossed} chapter boundaries`);
+  for (let i = 0; i < 20; i++) {
+    await click('Previous page');
+    const now = await position();
+    assert.equal(now.page, previous.page - 1);
+    previous = now;
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('PDF pages and long scroll keep the exact page and offset', async (t) => {
+  const { page, click, settle, upload, errors } = await reader(t);
+  await upload(await samplePdf(12));
+  const current = () => page.locator('.reading-progress').evaluate((el) => Number(el.dataset.page));
+  const scroller = page.locator('[data-pdf-scroll]');
+  const top = () => scroller.evaluate((el) => el.scrollTop);
+  await page.locator('[data-pdf-page] canvas').first().waitFor();
+  assert.equal(await current(), 1);
+  await click('Next PDF Page');
+  await click('Next PDF Page');
+  assert.equal(await current(), 3);
+
+  await click('Switch to long scroll');
+  await scroller.waitFor();
+  await settle();
+  // Page 3 starts at the top of the screen.
+  const gap = await page.evaluate(() => {
+    const s = document.querySelector('[data-pdf-scroll]').getBoundingClientRect().top;
+    return document.querySelector('[data-pdf-page="2"]').getBoundingClientRect().top - s;
+  });
+  assert.ok(Math.abs(gap - 80) < 2, `page 3 is at the top (${gap})`);
+
+  // Rendering pages never moves the ones on screen.
+  await scroller.evaluate((el) => (el.scrollTop = 4321));
+  await settle();
+  await page.waitForTimeout(600);
+  assert.equal(await top(), 4321);
+  const middle = await current();
+  assert.ok(middle > 3);
+
+  await click('Switch to pages');
+  assert.equal(await current(), middle);
+  await click('Switch to long scroll');
+  await scroller.waitFor();
+  await settle();
+  assert.equal(await top(), 4321);
+
+  await click('Library');
+  await page.reload();
+  await page.getByText('Continue Reading', { exact: true }).click();
+  await scroller.waitFor();
+  await settle();
+  assert.equal(await top(), 4321);
+  assert.equal(await current(), middle);
   assert.deepEqual(errors, []);
 });
 
@@ -221,15 +454,17 @@ async function splitBook(v) {
 }
 
 test('EPUB 2 and 3 contents follow internal anchors, skip page lists and join split chapters', async (t) => {
-  const { page, view, click, offset, contents, upload, errors } = await reader(t);
+  const { page, view, click, position, caret, contents, upload, errors } = await reader(t);
   for (const version of [2, 3]) {
     await upload(await splitBook(version));
-    assert.deepEqual(await view.locator('h2').allTextContents(), ['Rain', 'Light', 'Green']);
-    assert.equal(await view.locator('[data-chapter="1"] p').count(), 11);
+    assert.deepEqual(await view.locator('h2').allTextContents(), ['Rain']);
     await contents();
     await page.locator('.anim-sheet').getByText('Green', { exact: true }).click();
-    assert.ok((await offset())[0] > 0);
+    assert.ok((await position()).page > 1);
+    assert.equal((await caret()).chapter, '2');
     await click('Switch to long scroll');
+    assert.deepEqual(await view.locator('h2').allTextContents(), ['Rain', 'Light', 'Green']);
+    assert.equal(await view.locator('[data-chapter="1"] p').count(), 11);
     await contents();
     await page.locator('.anim-sheet').getByText('Light', { exact: true }).click();
     const heading = await view.locator('section[data-chapter="1"] header').boundingBox();
@@ -251,7 +486,7 @@ test('EPUB 2 and 3 contents follow internal anchors, skip page lists and join sp
 });
 
 test('collections, favourites, changing an article format and organising a book from Contents', async (t) => {
-  const { page, button, click, offset, upload, contents, view, errors } = await reader(t);
+  const { page, button, click, position, caret, scrollTop, settle, upload, contents, view, errors } = await reader(t);
   const name = page.getByRole('textbox', { name: 'Collection name' });
   const dialog = page.getByRole('dialog');
   const choose = (label) => dialog.getByText(label, { exact: true }).click();
@@ -259,8 +494,10 @@ test('collections, favourites, changing an article format and organising a book 
   const article = 'An evening walk';
   const favourite = 'Favourite ' + book;
   await upload(await sampleBook());
+  await settle();
   await click('Next page');
-  const coords = await offset();
+  const coords = { at: await position(), line: await caret() };
+  const here = async () => ({ at: await position(), line: await caret() });
   await contents();
   await click(favourite);
   await click('Organise ' + book);
@@ -269,7 +506,7 @@ test('collections, favourites, changing an article format and organising a book 
   await click('Save');
   await click('Done');
   await click('Close contents');
-  assert.deepEqual(await offset(), coords);
+  assert.deepEqual(await here(), coords);
   await click('Library');
   await click('Add');
   await click('Paste Text');
@@ -278,8 +515,9 @@ test('collections, favourites, changing an article format and organising a book 
   await click('Save to Library');
   await button('Switch to pages').waitFor();
   await view.evaluate((el) => (el.scrollTop = 1155));
+  await settle();
   await click('Switch to pages');
-  assert.ok((await offset())[0] > 0);
+  assert.ok((await position()).page > 1);
   await click('Library');
   await click('Organise ' + article);
   await choose('Weekend');
@@ -295,14 +533,15 @@ test('collections, favourites, changing an article format and organising a book 
   assert.equal(await button('Read ' + article).count(), 0);
   assert.equal(await button(favourite).getAttribute('aria-pressed'), 'true');
   await click('Read ' + book);
-  assert.deepEqual(await offset(), coords);
+  await settle();
+  assert.deepEqual(await here(), coords);
   await click('Library');
   await click(/^Collections/);
   await choose('Weekend');
   await button('All (2)').waitFor();
   await click('Read ' + article);
   await click('Switch to long scroll');
-  assert.deepEqual(await offset(), [0, 1155]);
+  assert.equal(await scrollTop(), 1155);
   await click('Library');
   await click(/^Collections/);
   await click('Edit Walking');

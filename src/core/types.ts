@@ -98,6 +98,8 @@ export interface PapyrusDocument {
   totalPages: number;
   progressPct: number;
   position?: TextPosition;
+  /** PDF Long scroll: distance from the current page's top to the viewport top, as a fraction of the page height. */
+  pageOffset?: number;
   /** Per-document reading mode override (defaults to 'paged' for EPUB, 'scroll' for articles). */
   readMode?: 'paged' | 'scroll';
 
@@ -116,7 +118,7 @@ export interface PapyrusDocument {
 }
 
 export type ReadingProgress = Pick<PapyrusDocument,
-  'currentChapter' | 'currentPage' | 'totalPages' | 'progressPct' | 'lastOpenedAt' | 'position' | 'readMode'>;
+  'currentChapter' | 'currentPage' | 'totalPages' | 'progressPct' | 'lastOpenedAt' | 'position' | 'readMode' | 'pageOffset'>;
 
 export interface HighlightItem {
   id: string;

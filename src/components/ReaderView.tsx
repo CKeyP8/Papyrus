@@ -114,16 +114,22 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
 
   const {
     viewport,
+    measurer,
+    renderChapter,
+    measureChapter,
     chapterIdx,
-    paged,
+    paged: textPaged,
     pageCount,
     currentPage: textCurrentPage,
     starts,
     fraction,
     navigate,
+    turn,
     seekRatio,
     capture
   } = useTextReader(doc, settings, articleTab === 'comments', summaryOpen);
+  const pdfMode = effectiveReadMode(doc, settings.pdfLayout === 'scroll' ? 'scroll' : 'paged');
+  const paged = isPdf ? pdfMode === 'paged' : textPaged;
   const chapter = doc.chapters[chapterIdx] || doc.chapters[0];
   const bookPage = Math.max(0, Math.min(pageCount - 1, textCurrentPage));
   const sliderIndex = isPdf ? doc.currentPage : Math.round(10000 * fraction);
@@ -132,7 +138,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
   const swipe = useRef<{ x: number; y: number } | null>(null);
 
   const chooseFormat = (mode: 'paged' | 'scroll') => {
-    capture();
+    if (!isPdf) capture();
     setSelectedPara(null);
     setArticleTab('article');
     setActiveSheet(null);
@@ -202,11 +208,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
     });
   };
 
-  const showPdfPage = (page: number, total = doc.totalPages) => {
+  const showPdfPage = (page: number, total = doc.totalPages, pageOffset = 0) => {
     const currentPage = Math.max(0, Math.min(total - 1, page));
     void updateProgress(doc.id, {
       currentChapter: 0,
       currentPage,
+      pageOffset,
       totalPages: total,
       progressPct: Math.max(1, Math.round((100 * (currentPage + 1)) / Math.max(1, total)))
     });
@@ -226,17 +233,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
       showPdfPage(doc.currentPage + delta);
       return;
     }
-    if (!paged && viewport.current) {
-      const view = viewport.current;
-      view.scrollBy({
-        top: delta * view.clientHeight * 0.88,
-        behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'
-      });
-      return;
-    }
-    const page = bookPage + delta;
-    if (page >= 0 && page < pageCount) {
-      navigate(chapterIdx, { page });
+    if (turn(delta) && paged) {
       if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
         viewport.current?.animate(
           [
@@ -525,51 +522,66 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
     );
   };
 
+  const renderSection = (i: number) => {
+    const section = doc.chapters[i];
+    if (!section) return null;
+    return (
+      <section key={section.id} data-chapter={i}>
+        {!isArticle && (
+          <header data-paragraph="-1" className="mb-6 pt-1 break-inside-avoid">
+            <div
+              className="text-[11px] uppercase tracking-[0.14em] font-ios-sans font-semibold"
+              style={{ color: theme.muted }}
+            >
+              {doc.title} · {section.readTime}
+            </div>
+            <h2
+              className="font-bold mt-1 leading-tight"
+              style={{ fontSize: Math.round(settings.fontSize * 1.45), color: theme.text }}
+            >
+              {section.title}
+            </h2>
+            <div className="w-10 h-[2px] mt-3 rounded-full" style={{ background: theme.accent, opacity: 0.65 }} />
+          </header>
+        )}
+        {section.paragraphs.map((p, j) => renderParagraphBlock(p, j, i))}
+      </section>
+    );
+  };
+
+  // Pages lays out one chapter at a time; Long scroll shows them all.
   // Reuse the rendered chapters while the progress bar moves.
+  const flowDeps = [
+    doc.chapters,
+    isPdf,
+    isArticle,
+    settings,
+    highlightsByParagraph,
+    selectedPara,
+    chromeVisible,
+    audioOpen,
+    audioPlaying,
+    speakingIdx,
+    paged,
+    audioPlaying ? chapterIdx : null
+  ];
   const chapterFlow = useMemo(
     () =>
       isPdf
         ? null
-        : doc.chapters.map((section, i) => (
-            <section key={section.id} data-chapter={i}>
-              {!isArticle && (
-                <header data-paragraph="-1" className="mb-6 pt-1 break-inside-avoid">
-                  <div
-                    className="text-[11px] uppercase tracking-[0.14em] font-ios-sans font-semibold"
-                    style={{ color: theme.muted }}
-                  >
-                    {doc.title} · {section.readTime}
-                  </div>
-                  <h2
-                    className="font-bold mt-1 leading-tight"
-                    style={{ fontSize: Math.round(settings.fontSize * 1.45), color: theme.text }}
-                  >
-                    {section.title}
-                  </h2>
-                  <div
-                    className="w-10 h-[2px] mt-3 rounded-full"
-                    style={{ background: theme.accent, opacity: 0.65 }}
-                  />
-                </header>
-              )}
-              {section.paragraphs.map((p, j) => renderParagraphBlock(p, j, i))}
-            </section>
-          )),
-    [
-      doc.chapters,
-      isPdf,
-      isArticle,
-      settings,
-      highlightsByParagraph,
-      selectedPara,
-      chromeVisible,
-      audioOpen,
-      audioPlaying,
-      speakingIdx,
-      paged,
-      audioPlaying ? chapterIdx : null
-    ]
+        : renderChapter === null
+          ? doc.chapters.map((_, i) => renderSection(i))
+          : renderSection(renderChapter),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [...flowDeps, renderChapter]
   );
+  // Hidden copy that measures other chapters so whole-book page numbers become exact.
+  const measuredFlow = useMemo(
+    () => (measureChapter === null ? null : renderSection(measureChapter)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [doc.chapters, isArticle, settings, measureChapter]
+  );
+  const showHero = isArticle && (renderChapter === null || renderChapter === 0);
 
   return (
     <div
@@ -731,16 +743,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
           docId={doc.id}
           currentPage={doc.currentPage}
           pdfFilter={settings.pdfFilter}
-          pdfLayout={settings.pdfLayout}
+          pdfLayout={pdfMode === 'scroll' ? 'scroll' : 'single'}
+          pageOffset={doc.pageOffset ?? 0}
           pdfZoom={settings.pdfZoom}
           pdfCropMargins={settings.pdfCropMargins}
           onTotalPagesLoaded={(total) => {
             if (total !== doc.totalPages) {
-              showPdfPage(doc.currentPage, total);
+              showPdfPage(doc.currentPage, total, doc.pageOffset ?? 0);
             }
           }}
           onPageTurn={handleTurnPage}
-          onVisiblePageChange={(pageIdx) => showPdfPage(pageIdx, doc.totalPages)}
+          onVisiblePageChange={(pageIdx, offset) => showPdfPage(pageIdx, doc.totalPages, offset)}
           onToggleChrome={() => setChromeVisible((v) => !v)}
           onCycleZoom={() => {
             const next = settings.pdfZoom === 1 ? 1.25 : settings.pdfZoom === 1.25 ? 1.5 : 1;
@@ -776,7 +789,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
             const dx = e.touches[0].clientX - start.x;
             const dy = e.touches[0].clientY - start.y;
             if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) {
-              const flow = viewport.current?.firstElementChild as HTMLElement | null;
+              const flow = viewport.current;
               if (flow) {
                 flow.style.transition = 'none';
                 flow.style.transform = `translate3d(${Math.max(-90, Math.min(90, dx * 0.42))}px, 0, 0)`;
@@ -785,7 +798,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
           }}
           onTouchCancel={() => {
             swipe.current = null;
-            const flow = viewport.current?.firstElementChild as HTMLElement | null;
+            const flow = viewport.current;
             if (flow) {
               flow.style.removeProperty('transform');
               flow.style.removeProperty('transition');
@@ -794,7 +807,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
           onTouchEnd={(e) => {
             const start = swipe.current;
             swipe.current = null;
-            const flow = viewport.current?.firstElementChild as HTMLElement | null;
+            const flow = viewport.current;
             if (flow) {
               flow.style.removeProperty('transform');
               flow.style.removeProperty('transition');
@@ -838,7 +851,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
           >
             <div className={`text-flow ${fontCls}`}>
               {/* Article Hero Cover & Metadata */}
-              {isArticle && (
+              {showHero && (
                 <div data-hero data-paragraph="-1" className="mb-5 font-ios-sans">
                   {doc.hasOriginalCover && doc.coverImage ? (
                     <div className="w-full aspect-video rounded-2xl overflow-hidden mb-4 relative shadow-md bg-neutral-900 break-inside-avoid">
@@ -1037,6 +1050,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
               )}
             </div>
           </div>
+          {paged && (
+            <div
+              ref={measurer}
+              aria-hidden
+              inert
+              className={`text-flow text-measure ${fontCls}`}
+              style={{ position: 'fixed', left: -20000, top: 0, visibility: 'hidden', pointerEvents: 'none' }}
+            >
+              {measuredFlow}
+            </div>
+          )}
         </div>
       )}
 
@@ -1077,7 +1101,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
           }}
         >
           <div className="flex items-center justify-between text-[11px] gap-2 mb-1">
-            {!isPdf && (
+            {(
               <button
                 type="button"
                 aria-label={paged ? 'Switch to long scroll' : 'Switch to pages'}
@@ -1283,14 +1307,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                         <button
                           key={m}
                           type="button"
-                          onClick={() => updateSettings({ pdfLayout: m })}
+                          onClick={() => chooseFormat(m === 'single' ? 'paged' : 'scroll')}
                           className="py-2 rounded-xl text-xs font-semibold cursor-pointer"
                           style={{
-                            background: settings.pdfLayout === m ? chromeTheme.accent : 'transparent',
-                            color: settings.pdfLayout === m ? '#fff' : chromeTheme.text
+                            background: (pdfMode === 'paged') === (m === 'single') ? chromeTheme.accent : 'transparent',
+                            color: (pdfMode === 'paged') === (m === 'single') ? '#fff' : chromeTheme.text
                           }}
                         >
-                          {m === 'single' ? 'Single Page' : 'Vertical Scroll'}
+                          {m === 'single' ? 'Pages' : 'Long scroll'}
                         </button>
                       ))}
                     </div>

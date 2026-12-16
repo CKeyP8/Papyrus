@@ -66,8 +66,7 @@ body,
   display: block;
 }
 .text-viewport.is-paged {
-  overflow-x: auto;
-  overflow-y: hidden;
+  overflow: hidden;
   touch-action: none;
   -webkit-overflow-scrolling: auto;
 }
@@ -78,7 +77,8 @@ body,
   column-gap: 32px;
   column-fill: auto;
 }
-.is-paged figure img {
+.is-paged figure img,
+.text-measure figure img {
   max-height: min(420px, 54vh);
 }
 .text-flow p {

@@ -8,7 +8,7 @@ A calm, offline-first personal iOS reader (PWA) for **EPUB books**, **PDF docume
 - **Original Covers + Platform-Logo Fallbacks:** Uses the post's or book's original cover image first, falling back cleanly to official **X, Reddit, Medium, Hacker News, Substack, EPUB, and PDF** covers when none exists.
 - **Dynamic Platform Filter Pills:** Filter pills stay hidden until you add at least one item from that platform/format.
 - **Apple Books-Style EPUB & Article Reader:** 4 iOS reading themes (*Paper, Sepia, Quiet, Midnight OLED*), 4 typefaces, dynamic font size/spacing/margins, Pages and Long scroll modes, highlights (4 colors) + Markdown-exportable Notebook, bookmarks, and in-document search.
-- **PDFKit-Inspired PDF Reader:** HiDPI PDF.js canvas rendering, Single Page & Vertical Scroll, Zoom (with double-tap), **Auto-Crop Margins**, 4 PDF color filters (*Original, Sepia, Smart Dark, OLED*), page list/outline, and full-text search.
+- **PDFKit-Inspired PDF Reader:** HiDPI PDF.js canvas rendering, Pages & Long scroll, Zoom (with double-tap), **Auto-Crop Margins**, 4 PDF color filters (*Original, Sepia, Smart Dark, OLED*), page list/outline, and full-text search.
 - **Multi-Provider AI (BYOK):** Switch anytime between **OpenRouter**, **Google Gemini** (free tier), **Groq** (free tier), **OpenAI**, **Anthropic**, or any **Custom OpenAI-compatible URL** for one-tap TL;DR summaries, *"Explain"* on any tapped passage, and interactive Q&A.
 - **Audio Read-Aloud:** Starts with free built-in **iOS Native Voices** (prefers Apple Enhanced/Premium voices + Screen Wake Lock), architected cleanly behind `src/platform/speech.ts` for future on-device neural voices (Kokoro-82M) and easy Expo migration.
 
@@ -18,11 +18,11 @@ Tap the heart on a cover to add or remove a favourite. Tap **Favourites** to fil
 
 Use **•••** on a cover to add a title to multiple collections. You can also use the heart and folder in the reader's **Contents** panel. Favourites, collections and reading progress are saved in this browser on this device.
 
-## Resume an EPUB or article
+## Resume an EPUB, PDF or article
 
-Open a title or tap **Continue Reading**. EPUBs start in **Pages**, and articles start in **Long scroll**. Tap the format in the bottom bar to switch, or choose a format under **Aa**. Each title remembers its format and position.
+Open a title or tap **Continue Reading**. EPUBs and PDFs start in **Pages**, and articles start in **Long scroll**. Tap the format in the bottom bar to switch, or choose a format under **Aa**. Each title remembers its format and position, and switching keeps the line you were reading on screen.
 
-- In **Pages**, swipe left to advance and right to go back. You can also tap either edge or use the arrows. Page numbers cover the whole book and adjust to the screen and font size.
+- In **Pages**, swipe left to advance and right to go back. You can also tap either edge or use the arrows. Page numbers cover the whole book and adjust to the screen and font size. Right after you open a book or change the text size, they're estimates; they become exact within a few seconds.
 - In **Long scroll**, scroll continuously through chapter boundaries. The arrows move by a little less than a screen.
 - In either format, drag the bottom slider to jump through the entire document. Open **Contents** for chapter navigation.
 
@@ -54,4 +54,11 @@ The browser tests use Google Chrome and the optional `playwright-core` package. 
 npm install --no-save playwright-core
 npm run build
 node --test tests/reader.browser.cjs
+```
+
+To run the same tests in WebKit, the engine behind Safari on iPhone, install it once and set `BROWSER=webkit`:
+
+```bash
+npx playwright-core install webkit
+BROWSER=webkit node --test tests/reader.browser.cjs
 ```

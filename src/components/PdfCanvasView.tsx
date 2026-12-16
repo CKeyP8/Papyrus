@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { swipeDirection } from '../core/readingPosition';
 import { pdfjsLib } from '../platform/pdfParser';
@@ -9,177 +9,154 @@ import type { PdfFilterId } from '../core/types';
 interface PdfCanvasViewProps {
   docId: string;
   currentPage: number; // 0-indexed
+  /** Long scroll: viewport top relative to the current page's top, as a fraction of its height. */
+  pageOffset: number;
   pdfFilter: PdfFilterId;
   pdfLayout: 'single' | 'scroll';
   pdfZoom: number;
   pdfCropMargins: boolean;
   onTotalPagesLoaded: (total: number) => void;
   onPageTurn: (delta: number) => void;
-  onVisiblePageChange?: (pageIdx: number) => void;
+  onVisiblePageChange?: (pageIdx: number, pageOffset: number) => void;
   onToggleChrome: () => void;
   onCycleZoom: () => void;
 }
 
-const PdfSinglePageCanvas: React.FC<{
+/** Share of the page trimmed from each side by Crop Margins. */
+const CROP = 0.07;
+const MAX_WIDTH = 768;
+/** Page label under each page plus the gap to the next page, in CSS pixels. */
+const LABEL = 26;
+const GAP = 16;
+const PAD_TOP = 80;
+const PAD_BOTTOM = 128;
+
+type Size = { w: number; h: number };
+type Box = { width: number; height: number; scale: number; shiftX: number; shiftY: number };
+
+/** Exact on-screen box for a page, known before it renders, so nothing moves while pages load. */
+function pageBox(size: Size, available: number, zoom: number, crop: boolean): Box {
+  const width = Math.max(40, Math.round(Math.min(available, MAX_WIDTH) * zoom));
+  const visible = crop ? 1 - 2 * CROP : 1;
+  const scale = width / (size.w * visible);
+  return {
+    width,
+    height: Math.round(size.h * visible * scale),
+    scale,
+    shiftX: crop ? Math.round(size.w * CROP * scale) : 0,
+    shiftY: crop ? Math.round(size.h * CROP * scale) : 0
+  };
+}
+
+const PdfPageCanvas: React.FC<{
   pdf: PDFDocumentProxy;
   pageNumber: number;
-  zoom: number;
-  cropMargins: boolean;
+  box: Box;
   cssFilter: string;
   onDoubleTap: () => void;
-}> = ({ pdf, pageNumber, zoom, cropMargins, cssFilter, onDoubleTap }) => {
+}> = ({ pdf, pageNumber, box, cssFilter, onDoubleTap }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const containerRef = useRef<HTMLDivElement | null>(null);
   const [rendering, setRendering] = useState(true);
   const lastTapRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
-    let renderTask: { cancel: () => void; promise: Promise<void> } | null = null;
-
-    async function renderPage() {
+    let task: { cancel: () => void; promise: Promise<void> } | null = null;
+    (async () => {
       setRendering(true);
       try {
         const page = await pdf.getPage(pageNumber);
         if (cancelled) return;
-        const containerWidth = containerRef.current?.clientWidth || Math.min(window.innerWidth - 24, 680);
-        const baseVp = page.getViewport({ scale: 1 });
-        const cropBoost = cropMargins ? 1.16 : 1;
-        const fitScale = (containerWidth / Math.max(1, baseVp.width)) * zoom * cropBoost;
         const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-        const renderVp = page.getViewport({ scale: fitScale * dpr });
-
+        const vp = page.getViewport({ scale: box.scale * dpr });
         const canvas = canvasRef.current;
-        if (!canvas) return;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-
-        canvas.width = Math.round(renderVp.width);
-        canvas.height = Math.round(renderVp.height);
-        canvas.style.width = `${Math.round(renderVp.width / dpr)}px`;
-        canvas.style.height = `${Math.round(renderVp.height / dpr)}px`;
-
-        renderTask = page.render({ canvasContext: ctx, viewport: renderVp });
-        await renderTask.promise;
+        const ctx = canvas?.getContext('2d');
+        if (!canvas || !ctx) return;
+        canvas.width = Math.round(vp.width);
+        canvas.height = Math.round(vp.height);
+        canvas.style.width = `${Math.round(vp.width / dpr)}px`;
+        canvas.style.height = `${Math.round(vp.height / dpr)}px`;
+        task = page.render({ canvasContext: ctx, viewport: vp });
+        await task.promise;
         if (!cancelled) setRendering(false);
       } catch {
         if (!cancelled) setRendering(false);
       }
-    }
-
-    renderPage();
+    })();
     return () => {
       cancelled = true;
       try {
-        renderTask?.cancel();
+        task?.cancel();
       } catch {
         // ignore cancel race
       }
     };
-  }, [pdf, pageNumber, zoom, cropMargins]);
-
-  const handleTap = () => {
-    const now = Date.now();
-    if (now - lastTapRef.current < 300) {
-      onDoubleTap();
-    }
-    lastTapRef.current = now;
-  };
+  }, [pdf, pageNumber, box.scale]);
 
   return (
     <div
-      ref={containerRef}
-      onClick={handleTap}
-      className="w-full flex justify-center overflow-x-auto no-scrollbar"
+      onClick={() => {
+        const now = Date.now();
+        if (now - lastTapRef.current < 300) onDoubleTap();
+        lastTapRef.current = now;
+      }}
+      className="relative rounded-md shadow-lg overflow-hidden bg-white mx-auto"
+      style={{ width: box.width, height: box.height, filter: cssFilter, transition: 'filter 0.25s ease' }}
     >
-      <div
-        className="relative rounded-md shadow-lg overflow-hidden bg-white"
-        style={{
-          maxWidth: cropMargins ? '100%' : undefined,
-          filter: cssFilter,
-          transition: 'filter 0.25s ease'
-        }}
-      >
-        <canvas
-          ref={canvasRef}
-          className="block"
-          style={
-            cropMargins
-              ? {
-                  margin: '-6% -7%'
-                }
-              : undefined
-          }
-        />
-        {rendering && (
-          <div className="absolute inset-0 flex items-center justify-center bg-black/5 text-xs text-neutral-500">
-            Rendering page {pageNumber}…
-          </div>
-        )}
-      </div>
+      <canvas
+        ref={canvasRef}
+        className="block absolute"
+        style={{ left: -box.shiftX, top: -box.shiftY }}
+      />
+      {rendering && (
+        <div className="absolute inset-0 flex items-center justify-center bg-black/5 text-xs text-neutral-500">
+          Rendering page {pageNumber}…
+        </div>
+      )}
     </div>
   );
 };
 
-/**
- * Lazy-mounted page slot for unlimited PDF scroll mode.
- * Only allocates a canvas while near the viewport so 500+ page PDFs stay fast on iPhone Safari.
- */
-const LazyPdfScrollSlot: React.FC<{
+/** Only holds a canvas while near the viewport, so 500+ page PDFs stay fast on iPhone. */
+const LazyPdfSlot: React.FC<{
   pdf: PDFDocumentProxy;
-  pageNumber: number;
-  aspectRatio: number;
-  zoom: number;
-  cropMargins: boolean;
+  index: number;
+  box: Box;
+  top: number;
   cssFilter: string;
   mutedColor: string;
   onDoubleTap: () => void;
-}> = ({ pdf, pageNumber, aspectRatio, zoom, cropMargins, cssFilter, mutedColor, onDoubleTap }) => {
-  const slotRef = useRef<HTMLDivElement | null>(null);
-  const [nearViewport, setNearViewport] = useState(pageNumber <= 3);
-
+}> = ({ pdf, index, box, top, cssFilter, mutedColor, onDoubleTap }) => {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [near, setNear] = useState(false);
   useEffect(() => {
-    const el = slotRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') {
-      setNearViewport(true);
-      return;
-    }
-    const obs = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]) setNearViewport(entries[0].isIntersecting);
-      },
-      { rootMargin: '900px 0px' }
-    );
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return setNear(true);
+    const obs = new IntersectionObserver((e) => e[0] && setNear(e[0].isIntersecting), {
+      rootMargin: '1200px 0px'
+    });
     obs.observe(el);
     return () => obs.disconnect();
   }, []);
-
   return (
     <div
-      ref={slotRef}
-      id={`pdf-scroll-page-${pageNumber - 1}`}
-      data-pdf-page={pageNumber - 1}
-      className="max-w-3xl mx-auto"
+      ref={ref}
+      data-pdf-page={index}
+      className="absolute left-0 right-0"
+      style={{ top, height: box.height + LABEL }}
     >
-      {nearViewport ? (
-        <PdfSinglePageCanvas
-          pdf={pdf}
-          pageNumber={pageNumber}
-          zoom={zoom}
-          cropMargins={cropMargins}
-          cssFilter={cssFilter}
-          onDoubleTap={onDoubleTap}
-        />
+      {near ? (
+        <PdfPageCanvas pdf={pdf} pageNumber={index + 1} box={box} cssFilter={cssFilter} onDoubleTap={onDoubleTap} />
       ) : (
         <div
-          className="w-full rounded-md bg-black/5 flex items-center justify-center text-xs"
-          style={{ aspectRatio: String(aspectRatio), color: mutedColor }}
+          className="rounded-md bg-black/5 flex items-center justify-center text-xs mx-auto"
+          style={{ width: box.width, height: box.height, color: mutedColor }}
         >
-          Page {pageNumber}
+          Page {index + 1}
         </div>
       )}
       <div className="text-center text-[11px] mt-1.5" style={{ color: mutedColor }}>
-        Page {pageNumber} of {pdf.numPages}
+        Page {index + 1} of {pdf.numPages}
       </div>
     </div>
   );
@@ -188,6 +165,7 @@ const LazyPdfScrollSlot: React.FC<{
 export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
   docId,
   currentPage,
+  pageOffset,
   pdfFilter,
   pdfLayout,
   pdfZoom,
@@ -199,119 +177,147 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
   onCycleZoom
 }) => {
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
-  const [pageAspect, setPageAspect] = useState(0.75);
+  const [sizes, setSizes] = useState<Size[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const lastReportedPageRef = useRef(currentPage);
-  const restoredScrollDocRef = useRef<string | null>(null);
+  const [available, setAvailable] = useState(0);
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  /** Last position this view reported, so outside jumps (slider, contents) can be told apart. */
+  const reported = useRef<{ page: number; offset: number } | null>(null);
   const swipeRef = useRef<{ x: number; y: number } | null>(null);
+  const report = useRef(onVisiblePageChange);
+  report.current = onVisiblePageChange;
   const pf = PDF_FILTERS[pdfFilter];
+  const pad = pdfCropMargins ? 6 : 14;
 
   useEffect(() => {
     let mounted = true;
-    let loadedDoc: PDFDocumentProxy | null = null;
-    restoredScrollDocRef.current = null;
-
-    async function load() {
+    let loaded: PDFDocumentProxy | null = null;
+    (async () => {
       setError(null);
       setPdf(null);
+      setSizes(null);
       try {
         const buffer = await storageAdapter.loadBinaryBlob(docId);
         if (!buffer) {
           if (mounted) setError('PDF binary file was not found in local storage.');
           return;
         }
-        const task = pdfjsLib.getDocument({ data: buffer.slice(0) });
-        loadedDoc = await task.promise;
-        if (!mounted) {
-          loadedDoc.destroy();
-          return;
+        loaded = await pdfjsLib.getDocument({ data: buffer.slice(0) }).promise;
+        if (!mounted) return void loaded.destroy();
+        // Every page size up front: Long scroll positions are exact before anything renders.
+        const list: Size[] = [];
+        for (let i = 1; i <= loaded.numPages; i += 24) {
+          const batch = await Promise.all(
+            Array.from({ length: Math.min(24, loaded.numPages - i + 1) }, async (_, k) => {
+              try {
+                const vp = (await loaded!.getPage(i + k)).getViewport({ scale: 1 });
+                return { w: vp.width || 612, h: vp.height || 792 };
+              } catch {
+                return list[0] ?? { w: 612, h: 792 };
+              }
+            })
+          );
+          list.push(...batch);
+          if (!mounted) return;
         }
-        try {
-          const p1 = await loadedDoc.getPage(1);
-          const vp = p1.getViewport({ scale: 1 });
-          if (vp.width > 0 && vp.height > 0 && mounted) {
-            setPageAspect(vp.width / vp.height);
-          }
-        } catch {
-          // keep default 0.75 aspect ratio
-        }
-        setPdf(loadedDoc);
-        onTotalPagesLoaded(loadedDoc.numPages);
+        setSizes(list);
+        setPdf(loaded);
+        onTotalPagesLoaded(loaded.numPages);
       } catch (err) {
-        if (mounted) {
-          setError(err instanceof Error ? err.message : 'Failed to open PDF.');
-        }
+        if (mounted) setError(err instanceof Error ? err.message : 'Failed to open PDF.');
       }
-    }
-
-    load();
+    })();
     return () => {
       mounted = false;
-      loadedDoc?.destroy();
+      loaded?.destroy();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docId]);
 
-  // Restore saved page in scroll mode (and jump when bottom scrubber moves currentPage externally)
-  useEffect(() => {
-    if (!pdf || pdfLayout !== 'scroll') return;
-    if (
-      restoredScrollDocRef.current === docId &&
-      lastReportedPageRef.current === currentPage
-    ) {
-      return;
+  // Width available to pages; follows rotation and window size.
+  useLayoutEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const measure = () => setAvailable(Math.max(0, el.clientWidth - 2 * pad));
+    measure();
+    const obs = new ResizeObserver(measure);
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [pdf, pdfLayout, pad]);
+
+  const layout = useMemo(() => {
+    if (!sizes || !available) return null;
+    const boxes = sizes.map((s) => pageBox(s, available, pdfZoom, pdfCropMargins));
+    const tops: number[] = [];
+    let y = PAD_TOP;
+    for (const b of boxes) {
+      tops.push(y);
+      y += b.height + LABEL + GAP;
     }
-    restoredScrollDocRef.current = docId;
-    lastReportedPageRef.current = currentPage;
-    const target = document.getElementById(`pdf-scroll-page-${currentPage}`);
-    if (target) {
-      target.scrollIntoView({ behavior: 'auto', block: 'start' });
-    }
-  }, [pdf, pdfLayout, docId, currentPage]);
+    return { boxes, tops, height: y - GAP + PAD_BOTTOM };
+  }, [sizes, available, pdfZoom, pdfCropMargins]);
 
-  // Track visible page while scrolling so closing/exiting resumes on the exact PDF page!
+  // Long scroll: put the saved page and offset at the top, again after any size change.
+  const scroll = pdfLayout === 'scroll';
+  const placed = useRef('');
+  useLayoutEffect(() => {
+    const el = scrollerRef.current;
+    if (!scroll || !el || !layout) return;
+    const key = [layout.height, available].join('|');
+    const outside =
+      !reported.current || reported.current.page !== currentPage || Math.abs(reported.current.offset - pageOffset) > 1e-6;
+    if (!outside && placed.current === key) return;
+    placed.current = key;
+    const page = Math.max(0, Math.min(layout.tops.length - 1, currentPage));
+    const slot = layout.boxes[page].height + LABEL + GAP;
+    // WebKit truncates fractional offsets, so round to land on the same pixel everywhere.
+    el.scrollTop = Math.round(layout.tops[page] - PAD_TOP + pageOffset * slot);
+    reported.current = { page, offset: pageOffset };
+  }, [scroll, layout, currentPage, pageOffset, available]);
+
+  // Long scroll: report the page at the middle of the screen, plus where the screen top sits.
   useEffect(() => {
-    if (!pdf || pdfLayout !== 'scroll' || !onVisiblePageChange) return;
-    const scroller = scrollContainerRef.current;
-    if (!scroller) return;
-
-    let timer: number | undefined;
-    const captureVisible = () => {
-      timer = undefined;
-      const box = scroller.getBoundingClientRect();
-      const midY = box.top + box.height * 0.35;
-      const slots = scroller.querySelectorAll<HTMLElement>('[data-pdf-page]');
-      let found = lastReportedPageRef.current;
-      for (const el of slots) {
-        const rect = el.getBoundingClientRect();
-        if (rect.bottom >= midY) {
-          found = Number(el.dataset.pdfPage);
-          break;
-        }
-      }
-      if (found !== lastReportedPageRef.current) {
-        lastReportedPageRef.current = found;
-        onVisiblePageChange(found);
-      }
-    };
-
-    const onScroll = () => {
-      if (timer === undefined) timer = window.setTimeout(captureVisible, 160);
-    };
-    const onHidden = () => {
-      if (document.hidden) captureVisible();
-    };
-
-    scroller.addEventListener('scroll', onScroll, { passive: true });
-    document.addEventListener('visibilitychange', onHidden);
-    window.addEventListener('pagehide', captureVisible);
-    return () => {
+    const el = scrollerRef.current;
+    if (!scroll || !el || !layout) return;
+    let timer = 0;
+    const capture = () => {
       window.clearTimeout(timer);
-      scroller.removeEventListener('scroll', onScroll);
-      document.removeEventListener('visibilitychange', onHidden);
-      window.removeEventListener('pagehide', captureVisible);
+      timer = 0;
+      const middle = el.scrollTop + el.clientHeight / 2;
+      let lo = 0,
+        hi = layout.tops.length - 1;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (layout.tops[mid] <= middle) lo = mid;
+        else hi = mid - 1;
+      }
+      const slot = layout.boxes[lo].height + LABEL + GAP;
+      const offset = Math.round(((el.scrollTop + PAD_TOP - layout.tops[lo]) / slot) * 1e4) / 1e4;
+      if (reported.current?.page === lo && reported.current.offset === offset) return;
+      reported.current = { page: lo, offset };
+      report.current?.(lo, offset);
     };
-  }, [pdf, pdfLayout, onVisiblePageChange]);
+    const onScroll = () => {
+      if (!timer) timer = window.setTimeout(capture, 140);
+    };
+    const onHidden = () => document.hidden && capture();
+    el.addEventListener('scroll', onScroll, { passive: true });
+    el.addEventListener('scrollend', capture);
+    document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener('pagehide', capture);
+    return () => {
+      if (el.isConnected) capture();
+      el.removeEventListener('scroll', onScroll);
+      el.removeEventListener('scrollend', capture);
+      document.removeEventListener('visibilitychange', onHidden);
+      window.removeEventListener('pagehide', capture);
+    };
+  }, [scroll, layout]);
+
+  // Pages has no offset inside a page; switching back to Long scroll starts at the page top.
+  useEffect(() => {
+    if (!scroll) reported.current = null;
+  }, [scroll]);
 
   if (error) {
     return (
@@ -331,56 +337,56 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
     );
   }
 
-  if (pdfLayout === 'scroll') {
+  if (scroll) {
     return (
       <div
-        ref={scrollContainerRef}
-        className="flex-1 overflow-y-auto pt-20 pb-32 space-y-4"
-        style={{ paddingLeft: pdfCropMargins ? 6 : 14, paddingRight: pdfCropMargins ? 6 : 14 }}
+        key="scroll"
+        ref={scrollerRef}
+        data-pdf-scroll
+        className="flex-1 overflow-y-auto overflow-x-auto relative"
+        style={{ paddingLeft: pad, paddingRight: pad, overflowAnchor: 'none' }}
         onClick={onToggleChrome}
       >
-        {Array.from({ length: pdf.numPages }, (_, idx) => (
-          <LazyPdfScrollSlot
-            key={idx}
-            pdf={pdf}
-            pageNumber={idx + 1}
-            aspectRatio={pageAspect}
-            zoom={pdfZoom}
-            cropMargins={pdfCropMargins}
-            cssFilter={pf.cssFilter}
-            mutedColor={pf.muted}
-            onDoubleTap={onCycleZoom}
-          />
-        ))}
+        {layout && (
+          <div className="relative" style={{ height: layout.height, minWidth: layout.boxes[0]?.width }}>
+            {layout.boxes.map((box, idx) => (
+              <LazyPdfSlot
+                key={idx}
+                pdf={pdf}
+                index={idx}
+                box={box}
+                top={layout.tops[idx]}
+                cssFilter={pf.cssFilter}
+                mutedColor={pf.muted}
+                onDoubleTap={onCycleZoom}
+              />
+            ))}
+          </div>
+        )}
       </div>
     );
   }
 
-  const safePageNum = Math.max(1, Math.min(pdf.numPages, currentPage + 1));
+  const index = Math.max(0, Math.min(pdf.numPages - 1, currentPage));
+  const box = layout?.boxes[index];
 
   return (
     <div
+      key="pages"
       className="flex-1 relative overflow-hidden flex flex-col"
       onClick={onToggleChrome}
       onTouchStart={(e) => {
-        if (pdfZoom <= 1.02 && e.touches.length === 1) {
-          swipeRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
-        } else {
-          swipeRef.current = null;
-        }
+        swipeRef.current =
+          pdfZoom <= 1.02 && e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
       }}
       onTouchEnd={(e) => {
         const start = swipeRef.current;
         swipeRef.current = null;
         if (!start || e.changedTouches.length !== 1) return;
-        const dir = swipeDirection(
-          e.changedTouches[0].clientX - start.x,
-          e.changedTouches[0].clientY - start.y
-        );
+        const dir = swipeDirection(e.changedTouches[0].clientX - start.x, e.changedTouches[0].clientY - start.y);
         if (dir) onPageTurn(dir);
       }}
     >
-      {/* Left / Right Invisible Page-Turn Zones */}
       <button
         type="button"
         aria-label="Previous PDF Page"
@@ -399,21 +405,15 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
         }}
         className="absolute inset-y-0 right-0 w-10 z-10 bg-transparent border-0 cursor-pointer"
       />
-
       <div
+        ref={scrollerRef}
+        data-pdf-page={index}
         className="flex-1 overflow-y-auto overflow-x-auto pt-20 pb-32"
-        style={{ paddingLeft: pdfCropMargins ? 6 : 14, paddingRight: pdfCropMargins ? 6 : 14 }}
+        style={{ paddingLeft: pad, paddingRight: pad }}
       >
-        <div className="max-w-3xl mx-auto">
-          <PdfSinglePageCanvas
-            pdf={pdf}
-            pageNumber={safePageNum}
-            zoom={pdfZoom}
-            cropMargins={pdfCropMargins}
-            cssFilter={pf.cssFilter}
-            onDoubleTap={onCycleZoom}
-          />
-        </div>
+        {box && (
+          <PdfPageCanvas key={index} pdf={pdf} pageNumber={index + 1} box={box} cssFilter={pf.cssFilter} onDoubleTap={onCycleZoom} />
+        )}
       </div>
     </div>
   );
