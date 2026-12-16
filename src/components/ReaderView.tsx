@@ -1,23 +1,30 @@
 import { ReaderShelfActions } from './Collections';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlignLeft,
   BookOpen,
   ArrowDown,
+  Copy,
+  History,
+  Lightbulb,
+  MessageCircleQuestion,
   Bookmark,
   ChevronLeft,
   ChevronRight,
   Crop,
+  Pencil,
   ExternalLink,
   Headphones,
   List,
   Loader2,
   Search,
   SlidersHorizontal,
-  Sparkles,
   Sun,
   X
 } from 'lucide-react';
-import { generateDocumentSummary } from '../core/aiClient';
+import { explainPassage, generateDocumentSummary, type Citation } from '../core/aiClient';
+import { chapterStart } from '../core/readingPosition';
+import { RecapSheet } from './RecapSheet';
 import { usePapyrusStore } from '../core/store';
 import {
   FONT_MAP,
@@ -49,7 +56,7 @@ interface ReaderViewProps {
   doc: PapyrusDocument;
 }
 
-type ReaderSheet = null | 'appearance' | 'toc' | 'search' | 'ai-chat' | 'note';
+type ReaderSheet = null | 'appearance' | 'toc' | 'search' | 'ai-chat' | 'note' | 'recap';
 
 export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
   const {
@@ -66,8 +73,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
     toggleBookmark,
     deleteBookmark,
     updateSettings,
+    appendChatMessages,
     showToast
   } = usePapyrusStore();
+  const readerIntent = usePapyrusStore((s) => s.readerIntent);
+  const setReaderIntent = usePapyrusStore((s) => s.setReaderIntent);
 
   const isPdf = doc.kind === 'pdf';
   const isArticle = doc.kind === 'article';
@@ -98,6 +108,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
   } | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
   const [aiInitialPrompt, setAiInitialPrompt] = useState<string | undefined>(undefined);
+  const [askQuote, setAskQuote] = useState<string | undefined>(undefined);
+  const [explain, setExplain] = useState<{ passage: string; text?: string; error?: string } | null>(null);
   const [summarizing, setSummarizing] = useState(false);
   const [summaryOpen, setSummaryOpen] = useState(Boolean(doc.summary));
   const [jumpReturn, setJumpReturn] = useState<{
@@ -270,6 +282,46 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
     showToast(added ? `Bookmarked · ${label}` : 'Bookmark removed');
   };
 
+  // Library "Recap" opens the reader straight into the recap.
+  useEffect(() => {
+    if (readerIntent === 'recap') {
+      setReaderIntent(null);
+      setActiveSheet('recap');
+    }
+  }, [readerIntent, setReaderIntent]);
+
+  const handleExplain = async (passage: string) => {
+    setSelectedPara(null);
+    setExplain({ passage });
+    try {
+      const text = await explainPassage(doc, passage, settings.ai);
+      setExplain((e) => (e && e.passage === passage ? { ...e, text } : e));
+    } catch (err) {
+      const error = err instanceof Error ? err.message : 'AI request failed.';
+      setExplain((e) => (e && e.passage === passage ? { ...e, error } : e));
+    }
+  };
+
+  const openCitation = (c: Citation) => {
+    setActiveSheet(null);
+    saveReturnPoint();
+    if (isPdf) return showPdfPage(c.page ?? 0);
+    if (c.paragraph === undefined) return navigate(c.chapter, chapterStart);
+    // Article paragraphs are numbered across the whole piece.
+    let rest = c.paragraph;
+    for (let ch = 0; ch < doc.chapters.length; ch++) {
+      const n = doc.chapters[ch].paragraphs.length;
+      if (rest < n) return navigate(ch, { paragraph: rest, offset: 0 });
+      rest -= n;
+    }
+  };
+
+  const placeLabel = isPdf
+    ? `page ${doc.currentPage + 1}`
+    : paged
+      ? `page ${bookPage + 1}`
+      : `${doc.progressPct}%`;
+
   const handleSummarize = async () => {
     if (doc.summary) {
       setSummaryOpen((v) => !v);
@@ -414,7 +466,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
             loading={paged ? 'eager' : 'lazy'}
           />
           {p.imageCaption && (
-            <figcaption className="text-xs text-center mt-1.5 font-ios-sans" style={{ color: theme.muted }}>
+            <figcaption className="text-xs text-center mt-1.5 font-ui" style={{ color: theme.muted }}>
               {p.imageCaption}
             </figcaption>
           )}
@@ -448,7 +500,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
           </span>
           {hl?.note && (
             <span
-              className="inline-flex items-center align-middle ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-ios-sans font-semibold"
+              className="inline-flex items-center align-middle ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-ui font-semibold"
               style={{ background: theme.accent, color: '#fff' }}
             >
               Note
@@ -456,66 +508,87 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
           )}
         </p>
 
-        {/* Floating iOS Selection Callout */}
+        {/* Selection menu: highlight, note, explain, ask, copy */}
         {isSelected && (
           <div
             onClick={(e) => e.stopPropagation()}
-            className="fixed top-[calc(max(env(safe-area-inset-top),10px)+60px)] left-1/2 -translate-x-1/2 z-40 rounded-2xl px-2.5 py-1.5 flex items-center gap-2 shadow-xl whitespace-nowrap font-ios-sans"
-            style={{ background: '#1C1C1E', color: '#fff', border: '1px solid rgba(255,255,255,0.14)' }}
+            className="fixed top-[calc(max(env(safe-area-inset-top),10px)+58px)] left-1/2 -translate-x-1/2 z-40 rounded-2xl p-1 flex items-center gap-0.5 whitespace-nowrap font-ui"
+            style={{ background: '#1B2130', color: '#E9ECF2', boxShadow: '0 16px 34px -10px rgba(0,0,0,.6)' }}
           >
-            {(['yellow', 'green', 'blue', 'pink'] as HighlightColor[]).map((c) => {
-              const hex = { yellow: '#FFD60A', green: '#34C759', blue: '#0A84FF', pink: '#FF375F' }[c];
-              return (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => handleApplyHighlight(c)}
-                  className="w-5 h-5 rounded-full cursor-pointer transition hover:scale-110"
-                  style={{
-                    background: hex,
-                    boxShadow: hl?.color === c ? '0 0 0 2px #1C1C1E, 0 0 0 3.5px #fff' : undefined
-                  }}
-                  title={`Highlight ${c}`}
-                />
-              );
-            })}
-            <div className="w-[1px] h-4 bg-white/20" />
-            <button
-              type="button"
-              onClick={() => {
-                setNoteDraft(hl?.note || '');
-                setActiveSheet('note');
-              }}
-              className="text-[11px] font-medium px-1.5 py-0.5 rounded-lg hover:bg-white/10 cursor-pointer"
-            >
-              {hl?.note ? 'Edit Note' : 'Note'}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const snippet = selectedPara.text.slice(0, 260);
-                setSelectedPara(null);
-                setAiInitialPrompt(`Explain and simplify this passage:\n\n"${snippet}"`);
-                setActiveSheet('ai-chat');
-              }}
-              className="text-[11px] font-semibold px-1.5 py-0.5 rounded-lg hover:bg-white/10 cursor-pointer"
-              style={{ color: '#64D2FF' }}
-            >
-              ✦ Explain
-            </button>
-            {hl && (
-              <button
-                type="button"
-                onClick={() => {
-                  deleteHighlight(hl.id);
+            <span className="flex items-center gap-1.5 px-1.5">
+              {(['yellow', 'green', 'blue', 'pink'] as HighlightColor[]).map((c) => {
+                const hex = { yellow: '#FFD60A', green: '#34C759', blue: '#5AC8FA', pink: '#FF6482' }[c];
+                return (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => handleApplyHighlight(c)}
+                    className="w-[18px] h-[18px] rounded-full cursor-pointer transition hover:scale-110"
+                    style={{
+                      background: hex,
+                      boxShadow: hl?.color === c ? '0 0 0 2px #1B2130, 0 0 0 3.5px #fff' : undefined
+                    }}
+                    title={`Highlight ${c}`}
+                  />
+                );
+              })}
+            </span>
+            <span className="w-px h-6 mx-0.5 bg-white/15" />
+            {[
+              {
+                label: hl?.note ? 'Edit note' : 'Note',
+                icon: <Pencil size={15} />,
+                run: () => {
+                  setNoteDraft(hl?.note || '');
+                  setActiveSheet('note');
+                }
+              },
+              { label: 'Explain', icon: <Lightbulb size={15} />, run: () => handleExplain(selectedPara.text) },
+              {
+                label: 'Ask',
+                icon: <MessageCircleQuestion size={15} />,
+                run: () => {
+                  setAskQuote(selectedPara.text);
+                  setAiInitialPrompt(undefined);
                   setSelectedPara(null);
-                  showToast('Highlight removed');
-                }}
-                className="text-[11px] font-medium px-1.5 py-0.5 rounded-lg text-[#FF453A] hover:bg-white/10 cursor-pointer"
+                  setActiveSheet('ai-chat');
+                }
+              },
+              {
+                label: 'Copy',
+                icon: <Copy size={15} />,
+                run: () => {
+                  navigator.clipboard?.writeText(selectedPara.text).then(
+                    () => showToast('Copied'),
+                    () => showToast('Could not access clipboard')
+                  );
+                  setSelectedPara(null);
+                }
+              },
+              ...(hl
+                ? [
+                    {
+                      label: 'Clear',
+                      icon: <X size={15} />,
+                      run: () => {
+                        deleteHighlight(hl.id);
+                        setSelectedPara(null);
+                        showToast('Highlight removed');
+                      }
+                    }
+                  ]
+                : [])
+            ].map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                onClick={item.run}
+                className="flex flex-col items-center gap-0.5 px-2 py-1 rounded-xl text-[9.5px] font-semibold hover:bg-white/10 cursor-pointer"
               >
-                Clear
+                {item.icon}
+                {item.label}
               </button>
-            )}
+            ))}
           </div>
         )}
       </div>
@@ -530,7 +603,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
         {!isArticle && (
           <header data-paragraph="-1" className="mb-6 pt-1 break-inside-avoid">
             <div
-              className="text-[11px] uppercase tracking-[0.14em] font-ios-sans font-semibold"
+              className="text-[11px] uppercase tracking-[0.14em] font-ui font-semibold"
               style={{ color: theme.muted }}
             >
               {doc.title} · {section.readTime}
@@ -582,6 +655,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
     [doc.chapters, isArticle, settings, measureChapter]
   );
   const showHero = isArticle && (renderChapter === null || renderChapter === 0);
+  const toolButton = (icon: React.ReactNode, title: string, onClick: () => void, active = false) => (
+    <button
+      type="button"
+      title={title}
+      aria-label={title}
+      onClick={onClick}
+      className="w-10 h-9 rounded-full grid place-items-center cursor-pointer transition"
+      style={{ color: active ? chromeTheme.accent : chromeTheme.text, background: active ? `${chromeTheme.accent}18` : 'transparent' }}
+    >
+      {icon}
+    </button>
+  );
 
   return (
     <div
@@ -612,13 +697,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
         </svg>
       </button>
 
-      {/* Top Frosted Glass Chrome Bar */}
+      {/* Top bar: back, title, search, bookmark */}
       <div
-        className={`fixed left-3 right-3 max-w-2xl mx-auto rounded-2xl px-2.5 py-2 flex items-center justify-between z-30 transition-all duration-200 ${chromeTheme.glassClass}`}
+        className={`fixed left-3 right-3 max-w-2xl mx-auto rounded-full pl-1 pr-1.5 py-1 flex items-center gap-1 z-30 transition-all duration-200 font-ui ${chromeTheme.glassClass}`}
         style={{
           top: 'max(env(safe-area-inset-top), 10px)',
-          border: `1px solid ${chromeTheme.border}`,
-          boxShadow: `0 8px 24px rgba(0,0,0,${chromeTheme.dark ? '0.42' : '0.09'})`,
+          boxShadow: `0 8px 24px rgba(0,0,0,${chromeTheme.dark ? '0.42' : '0.08'}), inset 0 0 0 1px ${chromeTheme.border}`,
           opacity: chromeVisible ? 1 : 0,
           transform: `translateY(${chromeVisible ? '0' : '-16px'})`,
           pointerEvents: chromeVisible ? 'auto' : 'none'
@@ -631,79 +715,33 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
             capture();
             goToLibrary();
           }}
-          className="flex items-center gap-0.5 px-1.5 py-1 rounded-xl text-xs font-semibold cursor-pointer hover:opacity-75"
+          className="flex items-center gap-0.5 pl-1.5 pr-2.5 h-9 rounded-full text-[13px] font-semibold cursor-pointer hover:opacity-75 shrink-0"
           style={{ color: chromeTheme.text }}
         >
           <ChevronLeft size={18} />
           <span>Library</span>
         </button>
-
-        <div className="flex items-center gap-0.5">
-          <button
-            type="button"
-            onClick={() => {
-              setTocTab('contents');
-              setActiveSheet('toc');
-            }}
-            className="w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
-            style={{ color: chromeTheme.text }}
-            title="Contents, Bookmarks & Notes"
-          >
-            <List size={18} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveSheet('search')}
-            className="w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
-            style={{ color: chromeTheme.text }}
-            title="Search inside document"
-          >
-            <Search size={17} />
-          </button>
-          <button
-            type="button"
-            onClick={handleToggleAudio}
-            className="w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
-            style={{ color: audioOpen ? chromeTheme.accent : chromeTheme.text }}
-            title="Listen (iOS Voices)"
-          >
-            <Headphones size={17} />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setAiInitialPrompt(undefined);
-              setActiveSheet('ai-chat');
-            }}
-            className="w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
-            style={{ color: chromeTheme.accent }}
-            title="Ask Papyrus AI"
-          >
-            <Sparkles size={17} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveSheet('appearance')}
-            className="px-2 h-8 rounded-xl flex items-center justify-center cursor-pointer"
-            style={{ color: chromeTheme.text }}
-            title={isPdf ? 'PDF Display, Crop & Zoom' : 'Themes & Typography'}
-          >
-            {isPdf ? (
-              <SlidersHorizontal size={17} />
-            ) : (
-              <span className="font-ios-serif font-bold text-sm">Aa</span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={handleToggleBookmark}
-            className="w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
-            style={{ color: isBookmarked ? '#FF3B30' : chromeTheme.text }}
-            title="Bookmark page"
-          >
-            <Bookmark size={17} fill={isBookmarked ? '#FF3B30' : 'none'} />
-          </button>
+        <div className="flex-1 min-w-0 text-center text-[12px] font-medium truncate" style={{ color: chromeTheme.muted }}>
+          {doc.title}
         </div>
+        <button
+          type="button"
+          onClick={() => setActiveSheet('search')}
+          className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer shrink-0"
+          style={{ color: chromeTheme.text }}
+          title="Search inside document"
+        >
+          <Search size={17} />
+        </button>
+        <button
+          type="button"
+          onClick={handleToggleBookmark}
+          className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer shrink-0"
+          style={{ color: isBookmarked ? chromeTheme.accent : chromeTheme.text }}
+          title="Bookmark page"
+        >
+          <Bookmark size={17} fill={isBookmarked ? chromeTheme.accent : 'none'} />
+        </button>
       </div>
 
       {/* Active PDF Crop / Zoom Quick Pills */}
@@ -818,11 +856,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
             if (delta) handleTurnPage(delta);
           }}
           onClick={() => {
-            if (selectedPara) {
-              setSelectedPara(null);
-            } else {
-              setChromeVisible((v) => !v);
-            }
+            if (explain) setExplain(null);
+            else if (selectedPara) setSelectedPara(null);
+            else setChromeVisible((v) => !v);
           }}
         >
           {/* Optional Margin Tap Zones in Paged Mode */}
@@ -852,7 +888,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
             <div className={`text-flow ${fontCls}`}>
               {/* Article Hero Cover & Metadata */}
               {showHero && (
-                <div data-hero data-paragraph="-1" className="mb-5 font-ios-sans">
+                <div data-hero data-paragraph="-1" className="mb-5 font-ui">
                   {doc.hasOriginalCover && doc.coverImage ? (
                     <div className="w-full aspect-video rounded-2xl overflow-hidden mb-4 relative shadow-md bg-neutral-900 break-inside-avoid">
                       <img
@@ -880,7 +916,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                   )}
 
                   <h1
-                    className="font-ios-serif font-bold text-2xl leading-snug"
+                    className="font-display font-bold text-[25px] leading-[1.2]"
                     style={{ color: theme.text }}
                   >
                     {doc.title}
@@ -917,21 +953,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                       type="button"
                       onClick={handleSummarize}
                       disabled={summarizing}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
-                      style={{
-                        background: summaryOpen ? theme.accent : theme.surface,
-                        color: summaryOpen ? '#fff' : theme.text
-                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
+                      style={{ background: theme.accent, color: '#fff' }}
                     >
-                      {summarizing ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                      {summarizing ? <Loader2 size={13} className="animate-spin" /> : <AlignLeft size={13} />}
                       <span>
                         {summarizing
-                          ? 'Summarizing…'
+                          ? 'Summarising…'
                           : doc.summary
                             ? summaryOpen
-                              ? 'Hide Summary'
-                              : 'Show Summary'
-                            : 'AI Summary'}
+                              ? 'Hide summary'
+                              : 'Summary'
+                            : 'Summary'}
                       </span>
                     </button>
                     <button
@@ -940,18 +973,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                         setAiInitialPrompt(undefined);
                         setActiveSheet('ai-chat');
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
-                      style={{ background: theme.surface, color: theme.text }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
+                      style={{ color: theme.text, boxShadow: `inset 0 0 0 1px ${theme.border}` }}
                     >
-                      Ask AI
+                      <MessageCircleQuestion size={13} />
+                      Ask
                     </button>
                     <button
                       type="button"
                       onClick={handleToggleAudio}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
                       style={{
-                        background: audioOpen ? theme.accent : theme.surface,
-                        color: audioOpen ? '#fff' : theme.text
+                        background: audioOpen ? theme.accent : 'transparent',
+                        color: audioOpen ? '#fff' : theme.text,
+                        boxShadow: audioOpen ? undefined : `inset 0 0 0 1px ${theme.border}`
                       }}
                     >
                       <Headphones size={13} />
@@ -967,7 +1002,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                       style={{ background: theme.surface, border: `1px solid ${theme.accent}44` }}
                     >
                       <div className="flex items-center justify-between text-[10.5px] font-bold uppercase tracking-wider">
-                        <span style={{ color: theme.accent }}>✦ AI Summary</span>
+                        <span style={{ color: theme.accent }}>In short</span>
                         <span style={{ color: theme.muted }}>{doc.summary.modelUsed}</span>
                       </div>
                       <p className="text-[13px] leading-relaxed" style={{ color: theme.text }}>
@@ -1022,7 +1057,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
 
               {/* Body: Comments OR Paragraphs */}
               {isArticle && articleTab === 'comments' && doc.comments ? (
-                <div className="space-y-3 font-ios-sans">
+                <div className="space-y-3 font-ui">
                   {doc.comments.map((c) => (
                     <div
                       key={c.id}
@@ -1090,41 +1125,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
         />
       ) : (
         <div
-          className={`fixed left-3 right-3 max-w-2xl mx-auto rounded-2xl px-3.5 py-2.5 z-30 transition-all duration-200 ${chromeTheme.glassClass}`}
+          className="fixed left-3 right-3 max-w-xl mx-auto z-30 font-ui flex flex-col gap-2 transition-all duration-200"
           style={{
-            bottom: 'max(env(safe-area-inset-bottom), 14px)',
-            border: `1px solid ${chromeTheme.border}`,
-            boxShadow: `0 10px 26px rgba(0,0,0,${chromeTheme.dark ? '0.45' : '0.11'})`,
+            bottom: 'max(env(safe-area-inset-bottom), 12px)',
             opacity: chromeVisible ? 1 : 0,
             transform: `translateY(${chromeVisible ? '0' : '18px'})`,
             pointerEvents: chromeVisible ? 'auto' : 'none'
           }}
         >
-          <div className="flex items-center justify-between text-[11px] gap-2 mb-1">
-            {(
-              <button
-                type="button"
-                aria-label={paged ? 'Switch to long scroll' : 'Switch to pages'}
-                onClick={() => chooseFormat(paged ? 'scroll' : 'paged')}
-                className="shrink-0 flex items-center justify-center gap-1.5 rounded-full py-2 px-3 text-xs font-semibold cursor-pointer"
-                style={{ background: chromeTheme.surface, color: chromeTheme.accent }}
-              >
-                {paged ? <BookOpen size={14} /> : <ArrowDown size={14} />}
-                {paged ? 'Pages' : 'Long scroll'}
-                <svg
-                  width="9"
-                  height="13"
-                  viewBox="0 0 9 13"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.3"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M1.7 4.3 4.5 1.5 7.3 4.3M1.7 8.7 4.5 11.5 7.3 8.7" />
-                </svg>
-              </button>
-            )}
+          <div
+            className={`rounded-[22px] px-3 pt-2 pb-0.5 ${chromeTheme.glassClass}`}
+            style={{ boxShadow: `0 10px 26px rgba(0,0,0,${chromeTheme.dark ? '0.45' : '0.09'}), inset 0 0 0 1px ${chromeTheme.border}` }}
+          >
+          <div className="flex items-center justify-between text-[11px] gap-2 px-1">
             {jumpReturn ? (
               <button
                 type="button"
@@ -1160,14 +1173,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
               {doc.progressPct}%
             </span>
           </div>
-
           <div className="flex items-center gap-2">
             <button
               type="button"
               aria-label={isPdf || paged ? 'Previous page' : 'Scroll up'}
               onClick={() => handleTurnPage(-1)}
-              className="w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer"
-              style={{ background: chromeTheme.surface, color: chromeTheme.text }}
+              className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer shrink-0"
+              style={{ color: chromeTheme.text }}
             >
               <ChevronLeft size={15} />
             </button>
@@ -1212,13 +1224,132 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
               type="button"
               aria-label={isPdf || paged ? 'Next page' : 'Scroll down'}
               onClick={() => handleTurnPage(1)}
-              className="w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer"
-              style={{ background: chromeTheme.surface, color: chromeTheme.text }}
+              className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer shrink-0"
+              style={{ color: chromeTheme.text }}
             >
               <ChevronRight size={15} />
             </button>
           </div>
+          </div>
+          <div
+            className={`self-center rounded-full p-1 flex items-center gap-0.5 ${chromeTheme.glassClass}`}
+            style={{ boxShadow: `0 10px 26px rgba(0,0,0,${chromeTheme.dark ? '0.45' : '0.1'}), inset 0 0 0 1px ${chromeTheme.border}` }}
+          >
+            {toolButton(<List size={18} />, 'Contents, Bookmarks & Notes', () => {
+              setTocTab('contents');
+              setActiveSheet('toc');
+            })}
+            {toolButton(
+              isPdf ? <SlidersHorizontal size={17} /> : <span className="font-display font-semibold text-[15px]">Aa</span>,
+              isPdf ? 'PDF Display, Crop & Zoom' : 'Themes & Typography',
+              () => setActiveSheet('appearance')
+            )}
+            {toolButton(isArticle ? <AlignLeft size={18} /> : <History size={18} />, isArticle ? 'Summary' : 'Recap', () =>
+              setActiveSheet('recap')
+            )}
+            {toolButton(<MessageCircleQuestion size={18} />, 'Ask', () => {
+              setAiInitialPrompt(undefined);
+              setAskQuote(undefined);
+              setActiveSheet('ai-chat');
+            })}
+            {toolButton(<Headphones size={18} />, 'Listen (iOS Voices)', handleToggleAudio, audioOpen)}
+            <span className="w-px h-5 mx-1" style={{ background: chromeTheme.border }} />
+            <button
+              type="button"
+              aria-label={paged ? 'Switch to long scroll' : 'Switch to pages'}
+              onClick={() => chooseFormat(paged ? 'scroll' : 'paged')}
+              className="h-9 px-3.5 rounded-full text-[12px] font-semibold cursor-pointer flex items-center gap-1.5"
+              style={{ background: chromeTheme.accent, color: '#fff' }}
+            >
+              {paged ? <BookOpen size={14} /> : <ArrowDown size={14} />}
+              {paged ? 'Pages' : 'Scroll'}
+            </button>
+          </div>
         </div>
+      )}
+
+      {/* Explain: a short answer over the page */}
+      {explain && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="fixed left-3 right-3 max-w-xl mx-auto z-40 rounded-[20px] px-4 py-3.5 font-ui anim-sheet"
+          style={{
+            bottom: 'calc(max(env(safe-area-inset-bottom), 12px) + 118px)',
+            background: chromeTheme.dark ? '#2C2C2E' : '#FFFFFF',
+            color: chromeTheme.text,
+            boxShadow: `0 20px 44px -16px rgba(0,0,0,.45), inset 0 0 0 1px ${chromeTheme.border}`
+          }}
+        >
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: chromeTheme.accent }}>
+              <Lightbulb size={15} /> Explain
+            </span>
+            <button type="button" aria-label="Close explanation" onClick={() => setExplain(null)} style={{ color: chromeTheme.muted }}>
+              <X size={16} />
+            </button>
+          </div>
+          {!explain.text && !explain.error && (
+            <div className="flex items-center gap-2 text-[12.5px] py-1" style={{ color: chromeTheme.muted }}>
+              <Loader2 size={14} className="animate-spin" /> Explaining…
+            </div>
+          )}
+          {explain.error && (
+            <div className="text-[12.5px] leading-relaxed">
+              {explain.error}{' '}
+              <button
+                type="button"
+                className="font-semibold"
+                style={{ color: chromeTheme.accent }}
+                onClick={() => {
+                  setExplain(null);
+                  speechEngine.stop();
+                  setLibraryTab('settings');
+                  goToLibrary();
+                }}
+              >
+                AI settings
+              </button>
+            </div>
+          )}
+          {explain.text && (
+            <>
+              <p className="font-display text-[15px] leading-[1.55] max-h-[32vh] overflow-y-auto no-scrollbar">{explain.text}</p>
+              <button
+                type="button"
+                className="mt-2 inline-flex items-center gap-1.5 text-[12px] font-semibold cursor-pointer"
+                style={{ color: chromeTheme.accent }}
+                onClick={async () => {
+                  const now = Date.now();
+                  await appendChatMessages(doc.id, [
+                    { id: `u-${now}`, role: 'user', content: `Explain this passage: "${explain.passage.slice(0, 600)}"`, createdAt: now },
+                    { id: `a-${now + 1}`, role: 'assistant', content: explain.text!, createdAt: now + 1 }
+                  ]);
+                  setExplain(null);
+                  setAskQuote(undefined);
+                  setAiInitialPrompt(undefined);
+                  setActiveSheet('ai-chat');
+                }}
+              >
+                <MessageCircleQuestion size={14} /> Ask a follow-up
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {activeSheet === 'recap' && (
+        <RecapSheet
+          doc={doc}
+          theme={chromeTheme}
+          placeLabel={placeLabel}
+          onClose={() => setActiveSheet(null)}
+          onOpenSettings={() => {
+            setActiveSheet(null);
+            speechEngine.stop();
+            setLibraryTab('settings');
+            goToLibrary();
+          }}
+        />
       )}
 
       {/* ================================================================= */}
@@ -1229,7 +1360,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
           doc={doc}
           theme={chromeTheme}
           initialPrompt={aiInitialPrompt}
-          onClose={() => setActiveSheet(null)}
+          quote={askQuote}
+          onCite={openCitation}
+          onClose={() => {
+            setActiveSheet(null);
+            setAskQuote(undefined);
+          }}
           onOpenSettings={() => {
             setActiveSheet(null);
             speechEngine.stop();

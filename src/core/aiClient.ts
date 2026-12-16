@@ -1,4 +1,4 @@
-import type { AiChatMessage, AiConfig, AiProviderId, AiSummary, PapyrusDocument } from './types';
+import type { AiChatMessage, AiConfig, AiProviderId, AiRecap, AiSummary, PapyrusDocument } from './types';
 
 export interface AiProviderPreset {
   id: AiProviderId;
@@ -72,11 +72,51 @@ export const AI_PROVIDER_PRESETS: Record<AiProviderId, AiProviderPreset> = {
   }
 };
 
+/** Citation labels the model may use, and where they lead. */
+export type Citation = { label: string; chapter: number; paragraph?: number; page?: number };
+
+/** Label used in the context and in answers for a chapter, page or article paragraph. */
+export function citationLabel(doc: PapyrusDocument, index: number) {
+  return doc.kind === 'pdf' ? `p. ${index + 1}` : doc.kind === 'article' ? `¶${index + 1}` : `Ch. ${index + 1}`;
+}
+
+/** Finds [Ch. 3], [p. 12] or [¶4] markers in an answer. */
+export function parseCitations(doc: PapyrusDocument, text: string): Citation[] {
+  const found: Citation[] = [];
+  for (const m of text.matchAll(/\[(Ch\.|p\.|¶)\s?(\d+)\]/g)) {
+    const n = Number(m[2]) - 1;
+    if (n < 0) continue;
+    const label = `${m[1] === '¶' ? '¶' : m[1] + ' '}${n + 1}`;
+    if (found.some((c) => c.label === label)) continue;
+    if (m[1] === 'Ch.' && n < doc.chapters.length) found.push({ label, chapter: n });
+    if (m[1] === 'p.' && n < doc.chapters.length) found.push({ label, chapter: 0, page: n });
+    if (m[1] === '¶') found.push({ label, chapter: 0, paragraph: n });
+  }
+  return found;
+}
+
+/** Where the reader is, as an index into `chapters` (pages for PDFs). */
+function readingIndex(doc: PapyrusDocument) {
+  return doc.kind === 'pdf' ? doc.currentPage : doc.currentChapter;
+}
+
+/** Text of a section, cut at the reader's position when it is the current one. */
+function sectionText(doc: PapyrusDocument, index: number, upToPosition: boolean) {
+  const ch = doc.chapters[index];
+  if (!ch) return '';
+  const stop = upToPosition && doc.kind === 'epub' ? (doc.position?.paragraph ?? 0) + 1 : ch.paragraphs.length;
+  return ch.paragraphs
+    .slice(0, Math.max(1, stop))
+    .map((p) => p.text)
+    .filter(Boolean)
+    .join('\n\n');
+}
+
 /**
- * Extracts a compact, relevant text window from the current document for AI context.
- * For articles/threads, includes full text + top comments. For large books/PDFs, focuses on the current chapter/page window.
+ * Text the AI may use. Articles are sent whole, with numbered paragraphs.
+ * Books and PDFs stop at the reader's position, so answers never spoil what comes next.
  */
-export function buildDocumentContext(doc: PapyrusDocument): string {
+export function buildDocumentContext(doc: PapyrusDocument, budget = 26000): string {
   const parts: string[] = [
     `Title: ${doc.title}`,
     `Author: ${doc.author}`,
@@ -86,9 +126,9 @@ export function buildDocumentContext(doc: PapyrusDocument): string {
   if (doc.kind === 'article') {
     const body = doc.chapters
       .flatMap((c) => c.paragraphs.map((p) => p.text))
+      .map((t, i) => `[${citationLabel(doc, i)}] ${t}`)
       .join('\n\n');
-    parts.push('--- ARTICLE CONTENT ---', body.slice(0, 26000));
-
+    parts.push('--- ARTICLE CONTENT ---', body.slice(0, budget));
     if (doc.comments && doc.comments.length > 0) {
       const commentText = doc.comments
         .slice(0, 18)
@@ -96,22 +136,30 @@ export function buildDocumentContext(doc: PapyrusDocument): string {
         .join('\n');
       parts.push('--- TOP COMMUNITY COMMENTS ---', commentText.slice(0, 10000));
     }
-  } else {
-    // EPUB or PDF: include current chapter/page and neighbors so Q&A stays spoiler-free and concise
-    const start = Math.max(0, doc.currentChapter - 1);
-    const end = Math.min(doc.chapters.length - 1, doc.currentChapter + 1);
-    const sectionText = doc.chapters
-      .slice(start, end + 1)
-      .map((ch) => `## ${ch.number}: ${ch.title}\n` + ch.paragraphs.map((p) => p.text).join('\n\n'))
-      .join('\n\n');
-    parts.push(
-      `--- CURRENT READING SECTION (${doc.kind.toUpperCase()}, Page ${doc.currentPage + 1}/${doc.totalPages}) ---`,
-      sectionText.slice(0, 26000)
-    );
+    return parts.join('\n\n');
   }
 
+  // Most recent sections first until the budget is used, then put them back in order.
+  const current = readingIndex(doc);
+  const sections: string[] = [];
+  let used = 0;
+  for (let i = current; i >= 0 && used < budget; i--) {
+    const ch = doc.chapters[i];
+    const text = sectionText(doc, i, i === current);
+    const room = budget - used;
+    const piece = `[${citationLabel(doc, i)}] ${ch?.title || ''}\n${text.length > room ? text.slice(-room) : text}`;
+    sections.unshift(piece);
+    used += piece.length;
+  }
+  parts.push(
+    `--- TEXT UP TO THE READER'S POSITION (${citationLabel(doc, current)}) ---`,
+    sections.join('\n\n')
+  );
   return parts.join('\n\n');
 }
+
+const CITE_RULE =
+  'When you rely on a passage, cite it with the bracketed label from the text, e.g. [Ch. 3], [p. 12] or [¶4]. Never discuss events past the reader\'s position.';
 
 async function callLlm(
   config: AiConfig,
@@ -225,7 +273,7 @@ export async function generateDocumentSummary(
   return {
     tldr,
     bullets,
-    modelUsed: `${AI_PROVIDER_PRESETS[config.provider].name} · ${config.model || AI_PROVIDER_PRESETS[config.provider].defaultModel}`,
+    modelUsed: modelLabel(config),
     createdAt: Date.now()
   };
 }
@@ -238,7 +286,8 @@ export async function askDocumentAi(
 ): Promise<string> {
   const context = buildDocumentContext(doc);
   const systemPrompt =
-    'You are Papyrus, an insightful personal reading assistant. Answer the user’s questions grounded faithfully in the provided document (and its community comments if present). Keep answers clear, direct, and well-structured for mobile reading.';
+    'You are Papyrus, an insightful personal reading assistant. Answer the user’s questions grounded faithfully in the provided document (and its community comments if present). Keep answers short, clear and direct for mobile reading. ' +
+    CITE_RULE;
 
   const prior = history.slice(-6).map((m) => ({
     role: m.role,
@@ -254,4 +303,49 @@ export async function askDocumentAi(
     ...prior,
     { role: 'user', content: question }
   ]);
+}
+
+function modelLabel(config: AiConfig) {
+  return `${AI_PROVIDER_PRESETS[config.provider].name} · ${config.model || AI_PROVIDER_PRESETS[config.provider].defaultModel}`;
+}
+
+/** Key for the position a recap covers. */
+export function recapKey(doc: PapyrusDocument) {
+  return doc.kind === 'pdf' ? `${doc.currentPage}:0` : `${doc.currentChapter}:${doc.position?.paragraph ?? 0}`;
+}
+
+/** Spoiler-free recap of everything read so far, plus what happened most recently. */
+export async function generateRecap(doc: PapyrusDocument, config: AiConfig): Promise<AiRecap> {
+  const context = buildDocumentContext(doc, 30000);
+  const raw = await callLlm(
+    config,
+    'You are Papyrus, a reading companion. Recap only what the reader has already read; the text ends at their position. ' +
+      'Return STRICT JSON only, no markdown fences, with keys "story" (2–4 sentences: the essentials so far) and "recent" (2–3 short strings: what happened just before the reader stopped). Never reveal or guess anything that comes later.',
+    [{ role: 'user', content: `Recap my reading so far:\n\n${context}` }]
+  );
+  let story = raw;
+  let recent: string[] = [];
+  try {
+    const parsed = JSON.parse(raw.replace(/^```json\s*/i, '').replace(/```$/i, '').trim());
+    if (typeof parsed.story === 'string') story = parsed.story;
+    if (Array.isArray(parsed.recent)) recent = parsed.recent.map((b: unknown) => String(b)).filter(Boolean).slice(0, 3);
+  } catch {
+    const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
+    story = lines[0] || raw;
+    recent = lines.slice(1).map((l) => l.replace(/^[-*•\d.)]+\s*/, '')).slice(0, 3);
+  }
+  return { upTo: recapKey(doc), story, recent, modelUsed: modelLabel(config), createdAt: Date.now() };
+}
+
+/** Short plain-language explanation of one passage, in the context of the reading so far. */
+export async function explainPassage(doc: PapyrusDocument, passage: string, config: AiConfig): Promise<string> {
+  const context = buildDocumentContext(doc, 14000);
+  return callLlm(
+    config,
+    'You are Papyrus, a reading companion. Explain the quoted passage in plain language in 2–3 sentences: what it means and why it matters here. No preamble, no headings. ' +
+      "Never reveal anything past the reader's position.",
+    [
+      { role: 'user', content: `Context:\n${context}\n\nExplain this passage:\n"${passage.slice(0, 1200)}"` }
+    ]
+  );
 }

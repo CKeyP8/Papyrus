@@ -34,9 +34,9 @@ export function App() {
     const theme = READING_THEMES[settings.theme];
     const meta = document.getElementById('theme-color-meta');
     if (meta) {
-      meta.setAttribute('content', theme.dark ? '#000000' : '#F2F2F7');
+      meta.setAttribute('content', view === 'reader' ? theme.bg : '#F7F4EE');
     }
-  }, [settings.theme]);
+  }, [settings.theme, view]);
 
   // Handle Apple Shortcut deep-link: ?add=<encoded_url>
   useEffect(() => {
@@ -64,7 +64,8 @@ export function App() {
   }, [hydrated]);
 
   const sheet = useShelves((s) => s.sheet);
-  const dark = settings.theme === 'quiet' || settings.theme === 'oled';
+  // The library is always light; sheets only turn dark inside a dark reading theme.
+  const dark = view === 'reader' && (settings.theme === 'quiet' || settings.theme === 'oled');
   const activeDoc = documents.find((d) => d.id === activeDocId) || null;
   const theme = READING_THEMES[settings.theme];
 
@@ -72,7 +73,7 @@ export function App() {
     return (
       <div
         className="h-full flex flex-col items-center justify-center gap-3"
-        style={{ background: '#08080A', color: '#FFFFFF' }}
+        style={{ background: '#F7F4EE', color: '#151922' }}
       >
         <img src="./icons/icon-192.png" alt="Papyrus" className="w-16 h-16 rounded-2xl" />
         <div className="text-xs tracking-wide opacity-70">Opening Papyrus…</div>
@@ -85,13 +86,13 @@ export function App() {
       className="h-full w-full relative overflow-hidden"
       style={
         {
-          '--back': dark ? '#17171a' : '#F2F2F7',
+          '--back': dark ? '#17171a' : '#F7F4EE',
           '--panel': dark ? '#27272b' : '#FFF',
-          '--stroke': dark ? '#ffffff24' : '#00000014',
-          '--blue': dark ? '#409fff' : '#007aff',
-          '--tint': dark ? '#0a84ff36' : '#007aff15',
-          '--dim': dark ? '#b6b6bf' : '#696970',
-          color: dark ? '#fff' : '#1C1C1E'
+          '--stroke': dark ? '#ffffff24' : 'rgba(21,25,34,0.08)',
+          '--blue': dark ? '#8FB6E0' : '#2D5A8C',
+          '--tint': dark ? '#8fb6e036' : 'rgba(45,90,140,0.09)',
+          '--dim': dark ? '#b6b6bf' : '#7E828B',
+          color: dark ? '#fff' : '#151922'
         } as React.CSSProperties
       }
     >

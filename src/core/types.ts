@@ -14,7 +14,7 @@ export type HighlightColor = 'yellow' | 'green' | 'blue' | 'pink';
 
 export type ReadingThemeId = 'paper' | 'sepia' | 'quiet' | 'oled';
 export type PdfFilterId = 'original' | 'sepia' | 'dark' | 'oled';
-export type FontFamilyId = 'serif' | 'sans' | 'classic' | 'editorial';
+export type FontFamilyId = 'newsreader' | 'serif' | 'sans' | 'classic' | 'editorial';
 export type LineHeightId = 'compact' | 'balanced' | 'relaxed';
 export type MarginId = 'narrow' | 'medium' | 'wide';
 
@@ -56,6 +56,16 @@ export interface CommentItem {
 export interface AiSummary {
   tldr: string;
   bullets: string[];
+  modelUsed: string;
+  createdAt: number;
+}
+
+/** Spoiler-free recap of a book up to a reading position. */
+export interface AiRecap {
+  /** Position the recap covers, as "chapter:paragraph". */
+  upTo: string;
+  story: string;
+  recent: string[];
   modelUsed: string;
   createdAt: number;
 }
@@ -114,6 +124,7 @@ export interface PapyrusDocument {
 
   // Cached AI artifacts
   summary?: AiSummary;
+  recap?: AiRecap;
   chatHistory: AiChatMessage[];
 }
 

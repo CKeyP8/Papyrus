@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import type { PapyrusDocument, PlatformSource } from '../core/types';
+import { GenerativeCover, coverPalette } from './GenerativeCover';
 
 export interface PlatformVisualMeta {
   id: PlatformSource;
@@ -114,104 +115,60 @@ export const PlatformGlyph: React.FC<{
 
 /**
  * SmartBookCover:
- * Always uses the original post/book/PDF cover image when present & loadable.
- * Automatically falls back to the sleek platform-logo editorial cover if missing or broken.
+ * Uses the original post/book/PDF cover when present and loadable. Otherwise shows a
+ * generative pattern cover seeded by the title, with the title and source on top.
+ * `wide` is the 16:9 article card; the default is a book with a spine.
  */
 export const SmartBookCover: React.FC<{
   doc: PapyrusDocument;
   compact?: boolean;
-}> = ({ doc, compact = false }) => {
+  wide?: boolean;
+}> = ({ doc, compact = false, wide = false }) => {
   const [failedSource, setFailedSource] = useState<string>();
   const meta = PLATFORM_META[doc.platform];
   const source = doc.coverImage;
   const showOriginal = Boolean(source && doc.hasOriginalCover && source !== failedSource);
   // One fitted image remains mounted from first paint through all resizes.
-  const plate = <img src={source} alt={compact?'':doc.title} referrerPolicy="no-referrer"
-    className="absolute inset-0 w-full h-full object-contain" onError={()=>setFailedSource(source)}/>;
+  const plate = (
+    <img
+      src={source}
+      alt={compact ? '' : doc.title}
+      referrerPolicy="no-referrer"
+      className="absolute inset-0 w-full h-full object-contain"
+      onError={() => setFailedSource(source)}
+    />
+  );
   const background = doc.coverTone || '#18202c';
-  if (compact) {
-    return (
-      <div className="book-cover w-full aspect-[3/4] rounded-lg grid place-items-center relative overflow-hidden"
-        style={{background:showOriginal?background:meta.fallbackBg}}>
-        {showOriginal?plate:<PlatformGlyph platform={doc.platform} size={25}/>}
-      </div>
-    );
-  }
-  const cornerBadge = (
+  const shape = wide ? 'aspect-video rounded-[14px]' : `aspect-[2/3] ${compact ? 'rounded-[4px]' : 'rounded-[5px_9px_9px_5px]'}`;
+  const palette = coverPalette(doc.title);
+  const badge = (
     <span
-      className="inline-flex items-center justify-center rounded-full shadow-sm shrink-0"
-      style={{
-        background: meta.badgeBg,
-        color: meta.badgeFg,
-        width: 24,
-        height: 24,
-        border: '1px solid rgba(255,255,255,0.22)'
-      }}
-      title={meta.label}
+      className="absolute left-2 top-2 z-10 inline-flex items-center gap-1 px-2 py-[3px] rounded-full text-[10px] font-semibold font-ui"
+      style={{ background: 'rgba(0,0,0,.5)', color: '#fff', backdropFilter: 'blur(10px)', WebkitBackdropFilter: 'blur(10px)' }}
     >
-      <PlatformGlyph platform={doc.platform} size={12} color={meta.badgeFg} />
+      {meta.svgPath && <PlatformGlyph platform={doc.platform} size={9} color="#fff" />}
+      {meta.label}
     </span>
   );
 
-  if (showOriginal) {
-    return (
-      <div className="book-cover w-full aspect-[3/4] rounded-xl relative overflow-hidden" style={{background}}>
-        {plate}
-        <div
-          className="absolute inset-0 flex flex-col justify-between p-2.5 z-10"
-          style={{
-            background: 'linear-gradient(180deg,rgba(0,0,0,.23),transparent 23%, transparent 58%,rgba(0,0,0,.89))'
-          }}
-        >
-          <div className="flex items-center justify-between gap-1">
-            {cornerBadge}
-
-          </div>
-          <div>
-            <div className="font-ios-serif font-bold text-[12.5px] leading-snug text-white line-clamp-3 drop-shadow-sm">
-              {doc.title}
-            </div>
-            <div className="text-[11px] text-white/90 truncate mt-0.5">{doc.progressPct}% · {doc.author}</div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // Editorial Platform-Logo Fallback Cover
   return (
     <div
-      className="book-cover w-full aspect-[3/4] rounded-xl p-3 flex flex-col justify-between relative"
-      style={{ background: meta.fallbackBg }}
+      className={`book-cover ${wide ? 'is-wide' : ''} w-full ${shape} relative overflow-hidden`}
+      style={{ background: showOriginal ? background : palette.bg }}
     >
-      <div className="flex items-center justify-between gap-1">
-        <span
-          className="text-[9.5px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full"
-          style={{ background: 'rgba(255,255,255,0.16)', color: '#fff' }}
-        >
-          {meta.label}
-        </span>
-
-      </div>
-
-      <div className="flex items-center justify-center py-2">
-        <div
-          className="w-12 h-12 rounded-2xl flex items-center justify-center"
-          style={{
-            background: 'rgba(255,255,255,0.14)',
-            border: '1px solid rgba(255,255,255,0.22)'
-          }}
-        >
-          <PlatformGlyph platform={doc.platform} size={24} color="#FFFFFF" />
+      {showOriginal ? plate : <GenerativeCover seed={doc.title} wide={wide} />}
+      {!compact && (wide || doc.kind === 'article') && badge}
+      {!compact && !showOriginal && !wide && (
+        <div className="absolute inset-0 z-[5] flex flex-col justify-between p-2.5 pl-3.5" style={{ color: palette.fg }}>
+          <span className="text-[8.5px] font-semibold uppercase tracking-[.14em] opacity-75 font-ui">
+            {doc.kind === 'article' ? '' : meta.label}
+          </span>
+          <span>
+            <span className="block font-display font-bold text-[14px] leading-[1.15] line-clamp-4">{doc.title}</span>
+            <span className="block text-[9.5px] mt-1 opacity-80 truncate font-ui">{doc.author}</span>
+          </span>
         </div>
-      </div>
-
-      <div>
-        <div className="font-ios-serif font-bold text-[12.5px] leading-snug text-white line-clamp-3">
-          {doc.title}
-        </div>
-        <div className="text-[11px] text-white/90 truncate mt-0.5">{doc.progressPct}% · {doc.author}</div>
-      </div>
+      )}
     </div>
   );
 };

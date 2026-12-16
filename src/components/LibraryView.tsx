@@ -1,6 +1,9 @@
 import { effectiveReadMode } from '../core/readingPosition';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlignLeft,
+  History,
+  Play,
   BookOpen,
   Copy,
   Download,
@@ -57,13 +60,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
     }
   }, []);
 
-  const dark = settings.theme === 'quiet' || settings.theme === 'oled';
-  const bg = dark ? '#000000' : '#F2F2F7';
-  const card = dark ? '#1C1C1E' : '#FFFFFF';
-  const fg = dark ? '#FFFFFF' : '#1C1C1E';
-  const muted = dark ? '#8E8E93' : '#6E6E73';
-  const border = dark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)';
-  const accent = dark ? '#0A84FF' : '#007AFF';
+  // The library is always light: warm paper, ink and one Harbor blue.
+  const dark = false;
+  const bg = '#F7F4EE';
+  const card = '#FFFFFF';
+  const fg = '#151922';
+  const muted = '#7E828B';
+  const border = 'rgba(21,25,34,0.08)';
+  const accent = '#2D5A8C';
+  const setReaderIntent = usePapyrusStore((s) => s.setReaderIntent);
 
   const { selection, select, collections, favourites } = useShelves();
   const inScope = useMemo(() => {
@@ -92,6 +97,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
   }, [inScope, libraryFilter, searchTerm]);
 
   const recentDoc = documents[0];
+  // Shelves on the main library view: newest articles first, then books and PDFs.
+  const shelves = useMemo(
+    () => [
+      {
+        title: 'Latest articles',
+        wide: true,
+        filter: undefined as PlatformSource | undefined,
+        items: documents.filter((d) => d.kind === 'article').sort((a, b) => b.addedAt - a.addedAt)
+      },
+      { title: 'Books', wide: false, filter: 'epub' as PlatformSource, items: documents.filter((d) => d.kind === 'epub') },
+      { title: 'PDFs', wide: false, filter: 'pdf' as PlatformSource, items: documents.filter((d) => d.kind === 'pdf') }
+    ],
+    [documents]
+  );
   useEffect(() => {
     setSearchTerm('');
     setLibraryFilter('all');
@@ -128,93 +147,72 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
           {/* =============================================================== */}
           {libraryTab === 'library' && (
             <div className="space-y-4">
-              {/* Top Bar */}
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <img src="./icons/icon-192.png" alt="Papyrus" className="w-8 h-8 rounded-[9px] shadow-sm" />
-                  <h1 className="text-[28px] font-bold tracking-tight leading-none" style={{ color: fg }}>
-                    Papyrus
+              <div className="flex items-end justify-between gap-3 pt-2">
+                <div>
+                  <div className="text-[12px] font-medium" style={{ color: muted }}>
+                    {new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}
+                  </div>
+                  <h1 className="font-display text-[34px] font-semibold tracking-tight leading-none mt-1" style={{ color: fg }}>
+                    Library
                   </h1>
                 </div>
                 <button
                   type="button"
                   onClick={onOpenAdd}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold cursor-pointer active:scale-95 transition shadow-sm"
-                  style={{ background: accent, color: '#fff' }}
+                  aria-label="Add"
+                  className="w-10 h-10 rounded-full grid place-items-center cursor-pointer active:scale-95 transition shrink-0"
+                  style={{ background: accent, color: '#fff', boxShadow: '0 6px 16px -6px rgba(45,90,140,.7)' }}
                 >
-                  <Plus size={15} />
-                  <span>Add</span>
+                  <Plus size={20} />
                 </button>
               </div>
 
-              {/* Search Bar (only shown once you have items) */}
               {documents.length > 0 && (
                 <div
-                  className="flex items-center gap-2 rounded-2xl px-3.5 py-2.5"
-                  style={{ background: card, border: `1px solid ${border}` }}
+                  className="flex items-center gap-2 rounded-full px-4 py-2.5"
+                  style={{ background: card, boxShadow: `inset 0 0 0 1px ${border}` }}
                 >
                   <Search size={15} style={{ color: muted }} />
                   <input
                     type="text"
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
-                    placeholder="Search your books, PDFs & articles…"
+                    placeholder="Search books, PDFs and articles"
                     className="flex-1 bg-transparent outline-none text-sm"
                     style={{ color: fg }}
                   />
                   {searchTerm && (
-                    <button
-                      type="button"
-                      onClick={() => setSearchTerm('')}
-                      className="cursor-pointer"
-                      style={{ color: muted }}
-                    >
+                    <button type="button" onClick={() => setSearchTerm('')} className="cursor-pointer" style={{ color: muted }} aria-label="Clear search">
                       <X size={15} />
                     </button>
                   )}
                 </div>
               )}
 
-              {/* Dynamic Platform Filter Chips — hidden by default until items exist! */}
               {availablePlatforms.length > 0 && (
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setLibraryFilter('all')}
-                    className="px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 cursor-pointer transition"
-                    style={{
-                      background: libraryFilter === 'all' ? fg : card,
-                      color: libraryFilter === 'all' ? bg : muted,
-                      border: `1px solid ${border}`
-                    }}
-                  >
-                    All ({inScope.length})
-                  </button>
-                  {availablePlatforms.map((plat) => {
-                    const active = libraryFilter === plat;
-                    const meta = PLATFORM_META[plat];
-                    const count = inScope.filter((d) => d.platform === plat).length;
-                    const iconColor = active
-                      ? bg
-                      : dark && (plat === 'x' || plat === 'medium')
-                        ? '#FFFFFF'
-                        : meta.badgeBg;
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 -mx-4 px-4">
+                  {[{ id: 'all' as const, label: `All (${inScope.length})` }, ...availablePlatforms.map((plat) => ({
+                    id: plat,
+                    label: `${PLATFORM_META[plat].label} (${inScope.filter((d) => d.platform === plat).length})`
+                  }))].map((chip) => {
+                    const active = libraryFilter === chip.id;
+                    const meta = chip.id === 'all' ? null : PLATFORM_META[chip.id];
                     return (
                       <button
-                        key={plat}
+                        key={chip.id}
                         type="button"
-                        onClick={() => setLibraryFilter(plat)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 cursor-pointer transition"
-                        style={{
-                          background: active ? fg : card,
-                          color: active ? bg : muted,
-                          border: `1px solid ${border}`
-                        }}
+                        onClick={() => setLibraryFilter(chip.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium shrink-0 cursor-pointer transition"
+                        style={
+                          active
+                            ? { background: accent, color: '#fff' }
+                            : { color: fg, boxShadow: `inset 0 0 0 1px ${border}` }
+                        }
                       >
-                        {meta.svgPath && <PlatformGlyph platform={plat} size={12} color={iconColor} />}
-                        <span>
-                          {meta.label} ({count})
-                        </span>
+                        {meta?.svgPath && (
+                          <PlatformGlyph platform={chip.id as PlatformSource} size={11} color={active ? '#fff' : meta.badgeBg === '#000000' || meta.badgeBg === '#12100E' ? fg : meta.badgeBg} />
+                        )}
+                        <span>{chip.label}</span>
                       </button>
                     );
                   })}
@@ -222,127 +220,190 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
               )}
 
               {documents.length === 0 && <ShelfFilters />}
-              {/* Empty Welcome State */}
               {documents.length === 0 ? (
-                <div
-                  className="rounded-[26px] p-6 text-center space-y-4 mt-4"
-                  style={{ background: card, border: `1px solid ${border}` }}
-                >
-                  <img
-                    src="./icons/icon-192.png"
-                    alt="Papyrus"
-                    className="w-16 h-16 rounded-[18px] mx-auto shadow-md"
-                  />
+                <div className="rounded-[26px] p-6 text-center space-y-4 mt-4" style={{ background: card, boxShadow: `inset 0 0 0 1px ${border}` }}>
+                  <img src="./icons/icon-192.png" alt="Papyrus" className="w-16 h-16 rounded-[18px] mx-auto shadow-md" />
                   <div className="space-y-1.5">
-                    <h2 className="text-lg font-bold" style={{ color: fg }}>
-                      Your Personal Reading Library
+                    <h2 className="font-display text-xl font-semibold" style={{ color: fg }}>
+                      Your reading library
                     </h2>
                     <p className="text-xs leading-relaxed max-w-xs mx-auto" style={{ color: muted }}>
-                      Upload <strong>.epub</strong> books and <strong>.pdf</strong> documents straight from
-                      your iPhone Files app, or adapt links from{' '}
-                      <strong>X, Reddit, Medium, and Hacker News</strong> into clean offline articles.
+                      Add <strong>.epub</strong> books and <strong>.pdf</strong> documents from the Files app, or save links from{' '}
+                      <strong>X, Reddit, Medium and Hacker News</strong> as clean offline articles.
                     </p>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-                    <button
-                      type="button"
-                      onClick={onOpenAdd}
-                      className="py-3 px-4 rounded-2xl text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
-                      style={{ background: accent, color: '#fff' }}
-                    >
+                    <button type="button" onClick={onOpenAdd} className="py-3 px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer" style={{ background: accent, color: '#fff' }}>
                       <Link2 size={15} />
-                      <span>Save Link (X, Reddit, HN…)</span>
+                      <span>Save a link</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={onOpenAdd}
-                      className="py-3 px-4 rounded-2xl text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
-                      style={{ background: bg, color: fg, border: `1px solid ${border}` }}
-                    >
+                    <button type="button" onClick={onOpenAdd} className="py-3 px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer" style={{ color: fg, boxShadow: `inset 0 0 0 1px ${border}` }}>
                       <FileText size={15} />
-                      <span>Upload EPUB / PDF from Files</span>
+                      <span>Add EPUB or PDF from Files</span>
                     </button>
                   </div>
                 </div>
               ) : (
                 <>
-                  {/* Continue Reading Hero (when viewing All without search) */}
                   {recentDoc && !selection && libraryFilter === 'all' && !searchTerm && (
-                    <button
-                      type="button"
+                    <div
+                      role="button"
+                      tabIndex={0}
                       onClick={() => openDocument(recentDoc.id)}
-                      className="w-full text-left rounded-[22px] p-3.5 cursor-pointer transition active:scale-[0.985]"
-                      style={{
-                        background: card,
-                        border: `1px solid ${border}`,
-                        boxShadow: `0 8px 24px rgba(0,0,0,${dark ? '0.32' : '0.06'})`
-                      }}
+                      onKeyDown={(e) => e.key === 'Enter' && openDocument(recentDoc.id)}
+                      className="w-full text-left rounded-[24px] p-4 cursor-pointer transition active:scale-[0.99] flex gap-4 items-center"
+                      style={{ background: card, boxShadow: `0 1px 0 ${border}, 0 14px 30px -18px rgba(0,0,0,.35)` }}
                     >
-                      <div className="flex gap-3.5 items-center">
-                        <div className="w-[82px] shrink-0">
-                          <SmartBookCover key={recentDoc.id} doc={recentDoc} compact />
+                      <div className="w-[80px] shrink-0">
+                        <SmartBookCover key={recentDoc.id} doc={recentDoc} compact />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-[10.5px] font-semibold uppercase tracking-[.12em]" style={{ color: accent }}>
+                          Continue Reading
                         </div>
-                        <div className="flex-1 min-w-0">
-                          <div
-                            className="text-[10.5px] font-bold uppercase tracking-wider"
-                            style={{ color: accent }}
+                        <div className="font-display font-semibold text-[18px] leading-snug mt-0.5 line-clamp-2" style={{ color: fg }}>
+                          {recentDoc.title}
+                        </div>
+                        <div className="text-xs truncate mt-0.5" style={{ color: muted }}>
+                          {recentDoc.author}
+                        </div>
+                        <div className="flex items-center gap-2.5 mt-2.5">
+                          <svg width="34" height="34" viewBox="0 0 36 36" className="-rotate-90 shrink-0" aria-hidden="true">
+                            <circle cx="18" cy="18" r="15" fill="none" stroke={border} strokeWidth="3.2" />
+                            <circle
+                              cx="18"
+                              cy="18"
+                              r="15"
+                              fill="none"
+                              stroke={accent}
+                              strokeWidth="3.2"
+                              strokeLinecap="round"
+                              strokeDasharray={2 * Math.PI * 15}
+                              strokeDashoffset={2 * Math.PI * 15 * (1 - recentDoc.progressPct / 100)}
+                            />
+                          </svg>
+                          <div className="text-[11.5px] leading-tight min-w-0" style={{ color: fg }}>
+                            <strong className="tabular-nums">{recentDoc.progressPct}%</strong>
+                            <span className="block truncate" style={{ color: muted }}>
+                              {recentDoc.kind === 'pdf'
+                                ? `Page ${recentDoc.currentPage + 1} of ${recentDoc.totalPages}`
+                                : recentDoc.kind === 'article'
+                                  ? `Article${effectiveReadMode(recentDoc) === 'scroll' ? ' · Long scroll' : ''}`
+                                  : (recentDoc.chapters[recentDoc.currentChapter]?.title || 'Reading') +
+                                    (effectiveReadMode(recentDoc) === 'paged' && recentDoc.position ? ` · Page ${recentDoc.currentPage + 1}` : ' · Long scroll')}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex gap-1.5 mt-3">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openDocument(recentDoc.id);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
+                            style={{ background: accent, color: '#fff' }}
                           >
-                            Continue Reading
-                          </div>
-                          <div
-                            className="font-ios-serif font-bold text-[16px] leading-snug mt-0.5 line-clamp-2"
-                            style={{ color: fg }}
+                            <Play size={12} fill="currentColor" /> Resume
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setReaderIntent('recap');
+                              openDocument(recentDoc.id);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
+                            style={{ background: 'rgba(45,90,140,.09)', color: accent }}
                           >
-                            {recentDoc.title}
-                          </div>
-                          <div className="text-xs truncate mt-0.5" style={{ color: muted }}>
-                            {recentDoc.author}
-                          </div>
-                          <div className="mt-3">
-                            <div
-                              className="flex items-center justify-between text-[11px] mb-1"
-                              style={{ color: muted }}
-                            >
-                              <span className="truncate">
-                                {recentDoc.kind === 'pdf'
-                                  ? `Page ${recentDoc.currentPage + 1} of ${recentDoc.totalPages}`
-                                  : recentDoc.kind === 'article'
-                                    ? 'Article'
-                                    : recentDoc.chapters[recentDoc.currentChapter]?.title || 'Reading'}
-                                {recentDoc.kind !== 'pdf' &&
-                                  effectiveReadMode(recentDoc) === 'paged' &&
-                                  recentDoc.position &&
-                                  ` · Page ${recentDoc.currentPage + 1}`}
-                                {recentDoc.kind !== 'pdf' &&
-                                  effectiveReadMode(recentDoc) === 'scroll' &&
-                                  ' · Long scroll'}
-                              </span>
-                              <span className="font-semibold tabular-nums" style={{ color: fg }}>
-                                {recentDoc.progressPct}%
-                              </span>
-                            </div>
-                            <div
-                              className="w-full h-1.5 rounded-full overflow-hidden"
-                              style={{
-                                background: dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.08)'
-                              }}
-                            >
-                              <div
-                                className="h-full rounded-full"
-                                style={{ width: `${recentDoc.progressPct}%`, background: accent }}
-                              />
-                            </div>
-                          </div>
+                            {recentDoc.kind === 'article' ? <AlignLeft size={13} /> : <History size={13} />}
+                            {recentDoc.kind === 'article' ? 'Summary' : 'Recap'}
+                          </button>
                         </div>
                       </div>
-                    </button>
+                    </div>
                   )}
 
                   <ShelfFilters />
-                  {filteredDocs.length ? (
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 pt-1">
+                  {!selection && libraryFilter === 'all' && !searchTerm ? (
+                    <div className="space-y-6 pt-1">
+                      {shelves.map((shelf) =>
+                        shelf.items.length ? (
+                          <section key={shelf.title}>
+                            <div className="flex items-baseline justify-between mb-2.5">
+                              <h3 className="text-[17px] font-semibold tracking-tight" style={{ color: fg }}>
+                                {shelf.title}
+                              </h3>
+                              <span className="text-[12px]" style={{ color: muted }}>
+                                {shelf.items.length}
+                                {shelf.filter && (
+                                  <>
+                                    {' · '}
+                                    <button type="button" className="font-semibold cursor-pointer" style={{ color: accent }} onClick={() => setLibraryFilter(shelf.filter!)}>
+                                      See all
+                                    </button>
+                                  </>
+                                )}
+                              </span>
+                            </div>
+                            <div className="shelf-row-scroll">
+                              {shelf.items.map((doc) => (
+                                <div key={doc.id} style={{ width: shelf.wide ? 232 : 108 }}>
+                                  <ShelfItem doc={doc} wide={shelf.wide} />
+                                </div>
+                              ))}
+                            </div>
+                          </section>
+                        ) : null
+                      )}
+                      {collections.length > 0 && (
+                        <section>
+                          <div className="flex items-baseline justify-between mb-2.5">
+                            <h3 className="text-[17px] font-semibold tracking-tight" style={{ color: fg }}>
+                              Collections
+                            </h3>
+                            <span className="text-[12px]" style={{ color: muted }}>
+                              {collections.length}
+                            </span>
+                          </div>
+                          <div className="shelf-row-scroll">
+                            {collections.map((c) => {
+                              const covers = c.items
+                                .map((id) => documents.find((d) => d.id === id))
+                                .filter((d): d is NonNullable<typeof d> => !!d)
+                                .slice(0, 3);
+                              return (
+                                <button
+                                  key={c.id}
+                                  type="button"
+                                  onClick={() => select(c.id)}
+                                  className="w-[140px] rounded-[18px] p-3.5 text-left cursor-pointer"
+                                  style={{ background: card, boxShadow: `inset 0 0 0 1px ${border}` }}
+                                >
+                                  <span className="flex mb-3 h-[46px]">
+                                    {covers.map((d, i) => (
+                                      <span key={d.id} className="w-[32px] -mr-3" style={{ zIndex: 3 - i }}>
+                                        <SmartBookCover doc={d} compact />
+                                      </span>
+                                    ))}
+                                  </span>
+                                  <span className="block text-[13px] font-semibold truncate" style={{ color: fg }}>
+                                    {c.name}
+                                  </span>
+                                  <span className="block text-[11px]" style={{ color: muted }}>
+                                    {c.items.length} {c.items.length === 1 ? 'item' : 'items'}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </section>
+                      )}
+                    </div>
+                  ) : filteredDocs.length ? (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-5 pt-1">
                       {filteredDocs.map((doc) => (
-                        <ShelfItem key={doc.id} doc={doc} />
+                        <ShelfItem key={doc.id} doc={doc} wide={doc.kind === 'article' && false} />
                       ))}
                     </div>
                   ) : (
@@ -698,21 +759,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
         </div>
       </div>
 
-      {/* Floating Frosted iOS Tab Bar */}
+      {/* Floating pill tab bar */}
       <div
-        className={`fixed left-4 right-4 max-w-md mx-auto rounded-[28px] px-3 py-2 flex items-center justify-around z-30 ${
-          dark ? 'ios-glass-oled' : 'ios-glass-light'
-        }`}
+        className="fixed left-1/2 -translate-x-1/2 rounded-full p-1.5 flex items-center gap-0.5 z-30 ios-glass-light"
         style={{
-          bottom: 'max(env(safe-area-inset-bottom), 14px)',
-          border: `1px solid ${border}`,
-          boxShadow: `0 10px 28px rgba(0,0,0,${dark ? '0.5' : '0.12'})`
+          bottom: 'max(env(safe-area-inset-bottom), 16px)',
+          boxShadow: `0 10px 30px -10px rgba(0,0,0,.35), inset 0 0 0 1px ${border}`
         }}
       >
         {[
-          { id: 'library' as const, label: 'Library', icon: <Library size={20} /> },
-          { id: 'notebook' as const, label: 'Notebook', icon: <NotebookPen size={20} /> },
-          { id: 'settings' as const, label: 'Settings', icon: <Settings size={20} /> }
+          { id: 'library' as const, label: 'Library' },
+          { id: 'notebook' as const, label: 'Notebook' },
+          { id: 'settings' as const, label: 'Settings' }
         ].map((t) => {
           const active = libraryTab === t.id;
           return (
@@ -720,26 +778,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
               key={t.id}
               type="button"
               onClick={() => setLibraryTab(t.id)}
-              className="flex flex-col items-center gap-0.5 px-5 py-1 rounded-2xl cursor-pointer transition"
-              style={{ color: active ? accent : muted }}
+              aria-current={active ? 'page' : undefined}
+              className="px-4 py-2 rounded-full text-[12.5px] font-semibold cursor-pointer transition"
+              style={active ? { background: accent, color: '#fff' } : { color: muted }}
             >
-              {t.icon}
-              <span className="text-[10.5px] font-medium">{t.label}</span>
+              {t.label}
             </button>
           );
         })}
-        {recentDoc && (
-          <button
-            type="button"
-            onClick={() => openDocument(recentDoc.id)}
-            className="flex flex-col items-center gap-0.5 px-4 py-1 rounded-2xl cursor-pointer transition"
-            style={{ color: muted }}
-            title="Resume last read"
-          >
-            <BookOpen size={20} />
-            <span className="text-[10.5px] font-medium">Read</span>
-          </button>
-        )}
       </div>
     </div>
   );

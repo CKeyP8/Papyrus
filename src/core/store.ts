@@ -5,6 +5,7 @@ import { storageAdapter } from '../platform/storage';
 import { AI_PROVIDER_PRESETS } from './aiClient';
 import type {
   AiChatMessage,
+  AiRecap,
   AiSummary,
   BookmarkItem,
   HighlightColor,
@@ -18,7 +19,7 @@ import type {
 
 export const DEFAULT_SETTINGS: ReaderSettings = {
   theme: 'paper',
-  fontFamily: 'serif',
+  fontFamily: 'newsreader',
   fontSize: 17,
   lineHeight: 'balanced',
   margins: 'medium',
@@ -63,6 +64,10 @@ interface PapyrusState {
   updateProgress: (id: string, progress: Omit<ReadingProgress, 'lastOpenedAt'>) => Promise<void>;
   setDocumentReadMode: (id: string, readMode: 'paged' | 'scroll') => Promise<void>;
   saveSummary: (id: string, summary: AiSummary) => Promise<void>;
+  saveRecap: (id: string, recap: AiRecap) => Promise<void>;
+  /** Something to show as soon as the reader opens, such as the recap. */
+  readerIntent: 'recap' | null;
+  setReaderIntent: (intent: 'recap' | null) => void;
   appendChatMessages: (id: string, messages: AiChatMessage[]) => Promise<void>;
   clearChatHistory: (id: string) => Promise<void>;
 
@@ -236,6 +241,18 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
     } catch {
       get().showToast('Could not save reading mode');
     }
+  },
+
+  readerIntent: null,
+  setReaderIntent: (readerIntent) => set({ readerIntent }),
+
+  saveRecap: async (id, recap) => {
+    const docs = get().documents;
+    const target = docs.find((d) => d.id === id);
+    if (!target) return;
+    const updated: PapyrusDocument = { ...target, recap };
+    set({ documents: docs.map((d) => (d.id === id ? updated : d)) });
+    await storageAdapter.saveDocument(updated);
   },
 
   saveSummary: async (id, summary) => {

@@ -57,31 +57,64 @@ export function ShelfFilters() {
   );
 }
 
-export function ShelfItem({ doc }: { doc: PapyrusDocument }) {
+/** "2h ago", "Yesterday", "3 days ago"… for when an item was saved. */
+export function savedAgo(time: number, now = Date.now()) {
+  const m = Math.max(0, Math.round((now - time) / 60000));
+  if (m < 60) return m <= 1 ? 'Just now' : `${m} min ago`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h}h ago`;
+  const d = Math.round(h / 24);
+  if (d === 1) return 'Yesterday';
+  if (d < 7) return `${d} days ago`;
+  const w = Math.round(d / 7);
+  return w === 1 ? 'Last week' : w < 5 ? `${w} weeks ago` : new Date(time).toLocaleDateString();
+}
+
+/** A cover with its title underneath. `wide` is the 16:9 article card. */
+export function ShelfItem({ doc, wide = false }: { doc: PapyrusDocument; wide?: boolean }) {
   const openDocument = usePapyrusStore((s) => s.openDocument);
   const { favourites, toggleFavourite, open } = useShelves();
   const loved = favourites.includes(doc.id);
+  const isArticle = doc.kind === 'article';
+  const meta = isArticle
+    ? [doc.author, doc.chapters[0]?.readTime, savedAgo(doc.addedAt)].filter(Boolean).join(' · ')
+    : doc.kind === 'pdf'
+      ? `${doc.totalPages} pages`
+      : doc.author;
+  const fresh = isArticle && doc.lastOpenedAt <= doc.addedAt + 1000 && doc.progressPct <= 1;
   return (
-    <div className="relative min-w-0">
+    <div className="relative min-w-0 shelf-item">
       <button
         className="cursor-pointer text-left block w-full active:scale-[0.97] transition"
         onClick={() => openDocument(doc.id)}
         aria-label={`Read ${doc.title}`}
       >
-        <SmartBookCover doc={doc} />
+        <SmartBookCover doc={doc} wide={wide} />
       </button>
+      {fresh && <span className="shelf-new" aria-label="Unread" />}
       <div className="shelf-actions">
         <button
           aria-pressed={loved}
           aria-label={`Favourite ${doc.title}`}
           onClick={() => toggleFavourite(doc.id)}
         >
-          <Heart size={18} fill={loved ? '#ff4768' : 'none'} color={loved ? '#ff4768' : 'white'} />
+          <Heart size={16} fill={loved ? '#ff4768' : 'none'} color={loved ? '#ff4768' : 'white'} />
         </button>
         <button aria-label={`Organise ${doc.title}`} onClick={() => open({ item: doc.id })}>
-          <Ellipsis size={19} />
+          <Ellipsis size={17} />
         </button>
       </div>
+      <div className={`font-display font-semibold leading-snug mt-2 ${wide ? 'text-[14.5px] line-clamp-2' : 'text-[13px] line-clamp-2'}`}>
+        {doc.title}
+      </div>
+      <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--dim)' }}>
+        {meta}
+      </div>
+      {doc.progressPct > 1 && doc.progressPct < 100 && (
+        <div className="shelf-progress" aria-label={`${doc.progressPct}% read`}>
+          <i style={{ width: `${doc.progressPct}%` }} />
+        </div>
+      )}
     </div>
   );
 }
