@@ -167,16 +167,33 @@ function CollectionIcon({ collection }: { collection: Collection }) {
 export function CollectionsSheet() {
   const { documents, deleteDocument, showToast, view } = usePapyrusStore();
   const { sheet, collections, open, select, selection, save, remove, toggleItem, error } = useShelves();
-  const [draft, setDraft] = useState<Collection | null>(null);
+  const makeBlank = (itemId?: string): Collection => ({
+    id: crypto.randomUUID?.() ?? 'shelf-' + Date.now() + '-' + Math.random().toString(36).slice(-5),
+    name: '',
+    items: itemId ? [itemId] : []
+  });
+  const directDraft = sheet === 'new' || (sheet !== null && typeof sheet === 'object' && 'edit' in sheet);
+  const [draft, setDraft] = useState<Collection | null>(() => {
+    if (sheet === 'new') return makeBlank();
+    if (sheet && typeof sheet === 'object' && 'edit' in sheet) {
+      return collections.find((c) => c.id === sheet.edit) ?? null;
+    }
+    return null;
+  });
   const [query, setQuery] = useState('');
   const [confirm, setConfirm] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
-  const item = sheet && typeof sheet === 'object' ? documents.find((d) => d.id === sheet.item) : null;
+  const item = sheet && typeof sheet === 'object' && 'item' in sheet ? documents.find((d) => d.id === sheet.item) : null;
   const editing = draft && collections.some((c) => c.id === draft.id);
   const name = draft?.name.trim();
   const duplicate =
     name && collections.some((c) => c.id !== draft?.id && c.name.toLowerCase() === name.toLowerCase());
   const close = () => open(null);
+  const exitDraft = () => {
+    setConfirm(false);
+    if (directDraft) close();
+    else setDraft(null);
+  };
 
   useEffect(() => {
     const el = dialog.current;
@@ -187,20 +204,13 @@ export function CollectionsSheet() {
   function edit(entry?: Collection) {
     setConfirm(false);
     setQuery('');
-    setDraft(
-      entry ?? {
-        id: crypto.randomUUID?.() ?? 'shelf-' + Date.now() + '-' + Math.random().toString(36).slice(-5),
-        name: '',
-        items: item ? [item.id] : []
-      }
-    );
+    setDraft(entry ?? makeBlank(item?.id));
   }
 
   function commit() {
     if (!draft || !name || duplicate) return;
     save({ ...draft, name });
-    setDraft(null);
-    setConfirm(false);
+    exitDraft();
   }
 
   return (
@@ -211,7 +221,7 @@ export function CollectionsSheet() {
       onCancel={(e) => {
         e.preventDefault();
         if (confirm) setConfirm(false);
-        else if (draft) setDraft(null);
+        else if (draft) exitDraft();
         else close();
       }}
       onClick={(e) => {
@@ -224,10 +234,7 @@ export function CollectionsSheet() {
           {draft && (
             <button
               className="back"
-              onClick={() => {
-                setConfirm(false);
-                setDraft(null);
-              }}
+              onClick={exitDraft}
               aria-label="Cancel changes"
             >
               <ChevronLeft size={21} />
@@ -318,8 +325,7 @@ export function CollectionsSheet() {
                   onClick={() => {
                     if (!confirm) return setConfirm(true);
                     remove(draft.id);
-                    setConfirm(false);
-                    setDraft(null);
+                    exitDraft();
                   }}
                 >
                   <Trash2 size={17} />

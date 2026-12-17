@@ -12,7 +12,7 @@ export interface Shelves {
 }
 interface LibraryState extends Shelves {
   selection: string | null;
-  sheet: null | 'collections' | { item: string };
+  sheet: null | 'collections' | 'new' | { edit: string } | { item: string };
   select: (id: string | null) => void;
   open: (dialog: LibraryState['sheet']) => void;
   toggleFavourite: (id: string) => void;

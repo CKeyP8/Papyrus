@@ -2,20 +2,20 @@ import { effectiveReadMode } from '../core/readingPosition';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlignLeft,
-  History,
-  Play,
-  BookOpen,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
   FileText,
+  Folder,
+  Heart,
+  History,
   Key,
-  Library,
   Link2,
-  NotebookPen,
+  Pencil,
+  Play,
   Plus,
   Search,
-  Settings,
-  Trash2,
   Volume2,
   X
 } from 'lucide-react';
@@ -27,7 +27,7 @@ import { speechEngine } from '../platform/speech';
 import { PLATFORM_META, PlatformGlyph, SmartBookCover } from './PlatformLogo';
 
 import { useShelves } from '../core/shelves';
-import { ShelfFilters, ShelfItem } from './Collections';
+import { ShelfItem } from './Collections';
 
 interface LibraryViewProps {
   onOpenAdd: () => void;
@@ -70,23 +70,35 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
   const accent = '#2D5A8C';
   const setReaderIntent = usePapyrusStore((s) => s.setReaderIntent);
 
-  const { selection, select, collections, favourites } = useShelves();
-  const inScope = useMemo(() => {
-    const subset = selection === 'hearts' ? favourites : collections.find((c) => c.id === selection)?.items;
-    if (!subset) return documents;
-    const ids = new Set(subset);
-    return documents.filter((d) => ids.has(d.id));
-  }, [documents, selection, collections, favourites]);
+  const { collections, favourites, open: openShelfSheet, error: shelfError } = useShelves();
+  const [openCollectionId, setOpenCollectionId] = useState<string | null>(null);
+  const LATEST_ARTICLES_LIMIT = 6;
+
+  const byLatestOpened = useMemo(
+    () =>
+      [...documents].sort(
+        (a, b) => Math.max(b.lastOpenedAt || 0, b.addedAt || 0) - Math.max(a.lastOpenedAt || 0, a.addedAt || 0)
+      ),
+    [documents]
+  );
+
   const availablePlatforms = useMemo(() => {
-    const order: PlatformSource[] = ['x', 'reddit', 'medium', 'hn', 'substack', 'web', 'epub', 'pdf'];
-    const present = new Set(inScope.map((d) => d.platform));
+    const order: PlatformSource[] = ['epub', 'pdf', 'x', 'reddit', 'medium', 'hn', 'substack', 'web'];
+    const present = new Set(byLatestOpened.map((d) => d.platform));
     return order.filter((p) => present.has(p));
-  }, [inScope]);
+  }, [byLatestOpened]);
+
+  const allArticles = useMemo(() => byLatestOpened.filter((d) => d.kind === 'article'), [byLatestOpened]);
+  const latestArticles = useMemo(() => allArticles.slice(0, LATEST_ARTICLES_LIMIT), [allArticles]);
 
   const filteredDocs = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return inScope.filter((d) => {
-      if (libraryFilter !== 'all' && d.platform !== libraryFilter) return false;
+    return byLatestOpened.filter((d) => {
+      if (libraryFilter === 'articles') {
+        if (d.kind !== 'article') return false;
+      } else if (libraryFilter !== 'all' && d.platform !== libraryFilter) {
+        return false;
+      }
       if (!q) return true;
       return (
         d.title.toLowerCase().includes(q) ||
@@ -94,30 +106,32 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
         d.platform.toLowerCase().includes(q)
       );
     });
-  }, [inScope, libraryFilter, searchTerm]);
+  }, [byLatestOpened, libraryFilter, searchTerm]);
 
-  const recentDoc = documents[0];
-  // Shelves on the main library view: newest articles first, then books and PDFs.
-  const shelves = useMemo(
-    () => [
-      {
-        title: 'Latest articles',
-        wide: true,
-        filter: undefined as PlatformSource | undefined,
-        items: documents.filter((d) => d.kind === 'article').sort((a, b) => b.addedAt - a.addedAt)
-      },
-      { title: 'Books', wide: false, filter: 'epub' as PlatformSource, items: documents.filter((d) => d.kind === 'epub') },
-      { title: 'PDFs', wide: false, filter: 'pdf' as PlatformSource, items: documents.filter((d) => d.kind === 'pdf') }
-    ],
-    [documents]
+  const recentDoc = byLatestOpened[0];
+  const favouriteDocs = useMemo(() => {
+    const ids = new Set(favourites);
+    return byLatestOpened.filter((d) => ids.has(d.id));
+  }, [byLatestOpened, favourites]);
+
+  const activeCollection = useMemo(
+    () => (openCollectionId && openCollectionId !== 'hearts' ? collections.find((c) => c.id === openCollectionId) ?? null : null),
+    [collections, openCollectionId]
   );
+
   useEffect(() => {
-    setSearchTerm('');
-    setLibraryFilter('all');
-  }, [selection, setLibraryFilter]);
+    if (openCollectionId && openCollectionId !== 'hearts' && !collections.some((c) => c.id === openCollectionId)) {
+      setOpenCollectionId(null);
+    }
+  }, [collections, openCollectionId]);
+
   useEffect(() => {
-    if (libraryFilter !== 'all' && !availablePlatforms.includes(libraryFilter)) setLibraryFilter('all');
-  }, [libraryFilter, availablePlatforms, setLibraryFilter]);
+    if (libraryFilter === 'articles' && allArticles.length === 0) {
+      setLibraryFilter('all');
+    } else if (libraryFilter !== 'all' && libraryFilter !== 'articles' && !availablePlatforms.includes(libraryFilter)) {
+      setLibraryFilter('all');
+    }
+  }, [libraryFilter, availablePlatforms, allArticles.length, setLibraryFilter]);
 
   const exportHighlightsMarkdown = () => {
     if (highlights.length === 0) return;
@@ -191,12 +205,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
 
               {availablePlatforms.length > 0 && (
                 <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 -mx-4 px-4">
-                  {[{ id: 'all' as const, label: `All (${inScope.length})` }, ...availablePlatforms.map((plat) => ({
-                    id: plat,
-                    label: `${PLATFORM_META[plat].label} (${inScope.filter((d) => d.platform === plat).length})`
-                  }))].map((chip) => {
+                  {[
+                    { id: 'all' as const, label: `All (${byLatestOpened.length})` },
+                    ...(libraryFilter === 'articles'
+                      ? [{ id: 'articles' as const, label: `Articles (${allArticles.length})` }]
+                      : []),
+                    ...availablePlatforms.map((plat) => ({
+                      id: plat,
+                      label: `${PLATFORM_META[plat].label} (${byLatestOpened.filter((d) => d.platform === plat).length})`
+                    }))
+                  ].map((chip) => {
                     const active = libraryFilter === chip.id;
-                    const meta = chip.id === 'all' ? null : PLATFORM_META[chip.id];
+                    const meta = chip.id === 'all' || chip.id === 'articles' ? null : PLATFORM_META[chip.id];
                     return (
                       <button
                         key={chip.id}
@@ -209,6 +229,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                             : { color: fg, boxShadow: `inset 0 0 0 1px ${border}` }
                         }
                       >
+                        {chip.id === 'epub' && (
+                          <span className="w-1.5 h-1.5 rounded-full" style={{ background: active ? '#fff' : accent }} />
+                        )}
+                        {chip.id === 'pdf' && (
+                          <span className="w-1.5 h-1.5 rounded-full" style={{ background: active ? '#fff' : '#FF3B30' }} />
+                        )}
                         {meta?.svgPath && (
                           <PlatformGlyph platform={chip.id as PlatformSource} size={11} color={active ? '#fff' : meta.badgeBg === '#000000' || meta.badgeBg === '#12100E' ? fg : meta.badgeBg} />
                         )}
@@ -219,7 +245,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                 </div>
               )}
 
-              {documents.length === 0 && <ShelfFilters />}
               {documents.length === 0 ? (
                 <div className="rounded-[26px] p-6 text-center space-y-4 mt-4" style={{ background: card, boxShadow: `inset 0 0 0 1px ${border}` }}>
                   <img src="./icons/icon-192.png" alt="Papyrus" className="w-16 h-16 rounded-[18px] mx-auto shadow-md" />
@@ -245,7 +270,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                 </div>
               ) : (
                 <>
-                  {recentDoc && !selection && libraryFilter === 'all' && !searchTerm && (
+                  {recentDoc && libraryFilter === 'all' && !searchTerm && (
                     <div
                       role="button"
                       tabIndex={0}
@@ -324,104 +349,91 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                     </div>
                   )}
 
-                  <ShelfFilters />
-                  {!selection && libraryFilter === 'all' && !searchTerm ? (
-                    <div className="space-y-6 pt-1">
-                      {shelves.map((shelf) =>
-                        shelf.items.length ? (
-                          <section key={shelf.title}>
-                            <div className="flex items-baseline justify-between mb-2.5">
-                              <h3 className="text-[17px] font-semibold tracking-tight" style={{ color: fg }}>
-                                {shelf.title}
-                              </h3>
-                              <span className="text-[12px]" style={{ color: muted }}>
-                                {shelf.items.length}
-                                {shelf.filter && (
-                                  <>
-                                    {' · '}
-                                    <button type="button" className="font-semibold cursor-pointer" style={{ color: accent }} onClick={() => setLibraryFilter(shelf.filter!)}>
-                                      See all
-                                    </button>
-                                  </>
-                                )}
-                              </span>
-                            </div>
-                            <div className="shelf-row-scroll">
-                              {shelf.items.map((doc) => (
-                                <div key={doc.id} style={{ width: shelf.wide ? 232 : 108 }}>
-                                  <ShelfItem doc={doc} wide={shelf.wide} />
-                                </div>
-                              ))}
-                            </div>
-                          </section>
-                        ) : null
-                      )}
-                      {collections.length > 0 && (
+                  {libraryFilter === 'all' && !searchTerm ? (
+                    <div className="space-y-6 pt-2">
+                      {latestArticles.length > 0 && (
                         <section>
                           <div className="flex items-baseline justify-between mb-2.5">
                             <h3 className="text-[17px] font-semibold tracking-tight" style={{ color: fg }}>
-                              Collections
+                              Latest articles
                             </h3>
                             <span className="text-[12px]" style={{ color: muted }}>
-                              {collections.length}
+                              {allArticles.length > LATEST_ARTICLES_LIMIT
+                                ? `${latestArticles.length} of ${allArticles.length}`
+                                : latestArticles.length}
+                              {' · '}
+                              <button
+                                type="button"
+                                className="font-semibold cursor-pointer"
+                                style={{ color: accent }}
+                                onClick={() => setLibraryFilter('articles')}
+                              >
+                                See all
+                              </button>
                             </span>
                           </div>
                           <div className="shelf-row-scroll">
-                            {collections.map((c) => {
-                              const covers = c.items
-                                .map((id) => documents.find((d) => d.id === id))
-                                .filter((d): d is NonNullable<typeof d> => !!d)
-                                .slice(0, 3);
-                              return (
-                                <button
-                                  key={c.id}
-                                  type="button"
-                                  onClick={() => select(c.id)}
-                                  className="w-[140px] rounded-[18px] p-3.5 text-left cursor-pointer"
-                                  style={{ background: card, boxShadow: `inset 0 0 0 1px ${border}` }}
-                                >
-                                  <span className="flex mb-3 h-[46px]">
-                                    {covers.map((d, i) => (
-                                      <span key={d.id} className="w-[32px] -mr-3" style={{ zIndex: 3 - i }}>
-                                        <SmartBookCover doc={d} compact />
-                                      </span>
-                                    ))}
-                                  </span>
-                                  <span className="block text-[13px] font-semibold truncate" style={{ color: fg }}>
-                                    {c.name}
-                                  </span>
-                                  <span className="block text-[11px]" style={{ color: muted }}>
-                                    {c.items.length} {c.items.length === 1 ? 'item' : 'items'}
-                                  </span>
-                                </button>
-                              );
-                            })}
+                            {latestArticles.map((doc) => (
+                              <div key={doc.id} style={{ width: 232 }}>
+                                <ShelfItem doc={doc} wide />
+                              </div>
+                            ))}
                           </div>
                         </section>
                       )}
+
+                      <section>
+                        <div className="flex items-baseline justify-between mb-2.5">
+                          <h3 className="text-[17px] font-semibold tracking-tight" style={{ color: fg }}>
+                            All items
+                          </h3>
+                          <span className="text-[12px]" style={{ color: muted }}>
+                            {byLatestOpened.length} · Latest opened
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-5">
+                          {byLatestOpened.map((doc) => (
+                            <ShelfItem key={doc.id} doc={doc} />
+                          ))}
+                        </div>
+                      </section>
                     </div>
                   ) : filteredDocs.length ? (
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-5 pt-1">
-                      {filteredDocs.map((doc) => (
-                        <ShelfItem key={doc.id} doc={doc} wide={doc.kind === 'article' && false} />
-                      ))}
+                    <div className="space-y-3 pt-1">
+                      {libraryFilter === 'articles' && !searchTerm && (
+                        <div className="flex items-baseline justify-between">
+                          <h3 className="text-[16px] font-semibold tracking-tight" style={{ color: fg }}>
+                            All articles{' '}
+                            <span className="font-normal text-[13px]" style={{ color: muted }}>
+                              ({filteredDocs.length})
+                            </span>
+                          </h3>
+                          <button
+                            type="button"
+                            className="text-[12px] font-semibold cursor-pointer"
+                            style={{ color: accent }}
+                            onClick={() => setLibraryFilter('all')}
+                          >
+                            Show all
+                          </button>
+                        </div>
+                      )}
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-5">
+                        {filteredDocs.map((doc) => (
+                          <ShelfItem key={doc.id} doc={doc} />
+                        ))}
+                      </div>
                     </div>
                   ) : (
                     <div className="rounded-2xl text-sm p-5 text-center" style={{ background: card }}>
-                      <p>
-                        {selection === 'hearts' && !favourites.length
-                          ? 'Tap the heart on a cover to keep it here.'
-                          : selection && !searchTerm && libraryFilter === 'all'
-                            ? 'Tap the three dots on a cover to add it to this collection.'
-                            : 'No items match your filters.'}
-                      </p>
+                      <p>No items match your filters.</p>
                       <button
-                        className="mt-3 font-semibold"
+                        type="button"
+                        className="mt-3 font-semibold cursor-pointer"
                         style={{ color: accent }}
                         onClick={() => {
                           setSearchTerm('');
                           setLibraryFilter('all');
-                          select(null);
                         }}
                       >
                         Show all items
@@ -434,7 +446,226 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
           )}
 
           {/* =============================================================== */}
-          {/* TAB 2: UNIFIED NOTEBOOK (HIGHLIGHTS & NOTES)                    */}
+          {/* TAB 2: COLLECTIONS & FAVOURITES                                 */}
+          {/* =============================================================== */}
+          {libraryTab === 'collections' && (() => {
+            const isFavourites = openCollectionId === 'hearts';
+            const viewingCollection = isFavourites ? null : activeCollection;
+            const collectionDocs = isFavourites
+              ? favouriteDocs
+              : viewingCollection
+                ? byLatestOpened.filter((d) => viewingCollection.items.includes(d.id))
+                : [];
+
+            if (isFavourites || viewingCollection) {
+              return (
+                <div className="space-y-4">
+                  <div className="flex items-end justify-between gap-3 pt-2">
+                    <div className="min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setOpenCollectionId(null)}
+                        className="inline-flex items-center gap-0.5 text-[12.5px] font-semibold cursor-pointer mb-1.5"
+                        style={{ color: accent }}
+                      >
+                        <ChevronLeft size={15} />
+                        <span>Collections</span>
+                      </button>
+                      <h1 className="font-display text-[30px] font-semibold tracking-tight leading-none truncate" style={{ color: fg }}>
+                        {isFavourites ? 'Favourites' : viewingCollection!.name}
+                      </h1>
+                    </div>
+                    <div className="flex items-center gap-2.5 shrink-0 pb-0.5">
+                      <span className="text-[12px]" style={{ color: muted }}>
+                        {collectionDocs.length} {collectionDocs.length === 1 ? 'item' : 'items'}
+                      </span>
+                      {viewingCollection && (
+                        <button
+                          type="button"
+                          onClick={() => openShelfSheet({ edit: viewingCollection.id })}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
+                          style={{ background: card, color: accent, boxShadow: `inset 0 0 0 1px ${border}` }}
+                        >
+                          <Pencil size={12} />
+                          <span>Edit</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {collectionDocs.length > 0 ? (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-5 pt-1">
+                      {collectionDocs.map((doc) => (
+                        <ShelfItem key={doc.id} doc={doc} />
+                      ))}
+                    </div>
+                  ) : (
+                    <div
+                      className="rounded-2xl p-6 text-center text-xs leading-relaxed"
+                      style={{ background: card, color: muted, boxShadow: `inset 0 0 0 1px ${border}` }}
+                    >
+                      {isFavourites
+                        ? 'Tap the heart on any cover to keep it here.'
+                        : 'Tap the three dots on any cover to add it to this collection.'}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
+            return (
+              <div className="space-y-4">
+                <div className="flex items-end justify-between gap-3 pt-2">
+                  <div>
+                    <div className="text-[12px] font-medium" style={{ color: muted }}>
+                      {collections.length + 1} {collections.length === 0 ? 'shelf' : 'shelves'}
+                    </div>
+                    <h1 className="font-display text-[34px] font-semibold tracking-tight leading-none mt-1" style={{ color: fg }}>
+                      Collections
+                    </h1>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openShelfSheet('new')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-full text-xs font-semibold cursor-pointer active:scale-95 transition shrink-0"
+                    style={{ background: accent, color: '#fff', boxShadow: '0 6px 16px -6px rgba(45,90,140,.65)' }}
+                  >
+                    <Plus size={14} />
+                    <span>New</span>
+                  </button>
+                </div>
+
+                {shelfError && (
+                  <p role="alert" className="text-red-500 text-xs">
+                    {shelfError}
+                  </p>
+                )}
+
+                {/* Pinned Favourites default collection */}
+                <button
+                  type="button"
+                  onClick={() => setOpenCollectionId('hearts')}
+                  className="w-full rounded-[22px] p-4 flex items-center gap-3.5 text-left cursor-pointer transition active:scale-[0.99]"
+                  style={{ background: card, boxShadow: `0 1px 0 ${border}, 0 12px 26px -18px rgba(0,0,0,.25)` }}
+                >
+                  <span
+                    className="w-12 h-12 rounded-[15px] grid place-items-center shrink-0"
+                    style={{ background: 'rgba(255,55,95,0.11)' }}
+                  >
+                    <Heart size={22} color="#ff375f" fill="#ff375f" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="font-display text-[18px] font-semibold leading-tight" style={{ color: fg }}>
+                      Favourites
+                    </div>
+                    <div className="text-[12px] mt-0.5" style={{ color: muted }}>
+                      {favouriteDocs.length} saved {favouriteDocs.length === 1 ? 'item' : 'items'}
+                    </div>
+                  </div>
+                  {favouriteDocs.length > 0 && (
+                    <span className="flex ml-auto pr-1 shrink-0">
+                      {favouriteDocs.slice(0, 3).map((d, i) => (
+                        <span key={d.id} className={`w-[26px] ${i > 0 ? '-ml-2' : ''}`} style={{ zIndex: 3 - i }}>
+                          <SmartBookCover doc={d} compact />
+                        </span>
+                      ))}
+                    </span>
+                  )}
+                  <ChevronRight size={16} className={favouriteDocs.length > 0 ? 'shrink-0' : 'ml-auto shrink-0'} style={{ color: muted }} />
+                </button>
+
+                <div className="pt-1">
+                  <div className="flex items-baseline justify-between mb-2.5">
+                    <h3 className="text-[17px] font-semibold tracking-tight" style={{ color: fg }}>
+                      Your shelves
+                    </h3>
+                    <span className="text-[12px]" style={{ color: muted }}>
+                      {collections.length}
+                    </span>
+                  </div>
+
+                  {collections.length === 0 ? (
+                    <div
+                      className="rounded-2xl p-6 text-center text-xs leading-relaxed space-y-3"
+                      style={{ background: card, color: muted, boxShadow: `inset 0 0 0 1px ${border}` }}
+                    >
+                      <p>Create a collection to group books, PDFs and articles together.</p>
+                      <button
+                        type="button"
+                        onClick={() => openShelfSheet('new')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold cursor-pointer"
+                        style={{ background: 'rgba(45,90,140,.09)', color: accent }}
+                      >
+                        <Plus size={13} />
+                        <span>New collection</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                      {collections.map((c) => {
+                        const covers = c.items
+                          .map((id) => documents.find((d) => d.id === id))
+                          .filter((d): d is NonNullable<typeof d> => !!d)
+                          .slice(0, 3);
+                        return (
+                          <div key={c.id} className="relative">
+                            <button
+                              type="button"
+                              onClick={() => setOpenCollectionId(c.id)}
+                              className="w-full rounded-[20px] p-3.5 text-left cursor-pointer transition active:scale-[0.98] flex flex-col"
+                              style={{ background: card, boxShadow: `inset 0 0 0 1px ${border}` }}
+                            >
+                              <span className="flex items-end mb-3 h-[56px]">
+                                {covers.length > 0 ? (
+                                  covers.map((d, i) => (
+                                    <span
+                                      key={d.id}
+                                      className="w-[38px] -mr-3"
+                                      style={{ zIndex: 3 - i, transform: `rotate(${i * 4}deg)` }}
+                                    >
+                                      <SmartBookCover doc={d} compact />
+                                    </span>
+                                  ))
+                                ) : (
+                                  <span
+                                    className="w-11 h-11 rounded-xl grid place-items-center"
+                                    style={{ background: 'rgba(45,90,140,.09)', color: accent }}
+                                  >
+                                    <Folder size={20} />
+                                  </span>
+                                )}
+                              </span>
+                              <span className="block text-[14px] font-semibold truncate pr-5" style={{ color: fg }}>
+                                {c.name}
+                              </span>
+                              <span className="block text-[11.5px] mt-0.5" style={{ color: muted }}>
+                                {c.items.length} {c.items.length === 1 ? 'item' : 'items'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Edit ${c.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openShelfSheet({ edit: c.id });
+                              }}
+                              className="absolute top-2.5 right-2.5 w-7 h-7 rounded-full grid place-items-center cursor-pointer"
+                              style={{ color: muted }}
+                            >
+                              <Pencil size={13} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* =============================================================== */}
+          {/* TAB 3: UNIFIED NOTEBOOK (HIGHLIGHTS & NOTES)                    */}
           {/* =============================================================== */}
           {libraryTab === 'notebook' && (
             <div className="space-y-4">
@@ -759,7 +990,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
         </div>
       </div>
 
-      {/* Floating pill tab bar */}
+      {/* Floating pill tab bar (with inline Collections folder icon) */}
       <div
         className="fixed left-1/2 -translate-x-1/2 rounded-full p-1.5 flex items-center gap-0.5 z-30 ios-glass-light"
         style={{
@@ -779,13 +1010,28 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
               type="button"
               onClick={() => setLibraryTab(t.id)}
               aria-current={active ? 'page' : undefined}
-              className="px-4 py-2 rounded-full text-[12.5px] font-semibold cursor-pointer transition"
+              className="px-3.5 sm:px-4 py-2 rounded-full text-[12.5px] font-semibold cursor-pointer transition whitespace-nowrap"
               style={active ? { background: accent, color: '#fff' } : { color: muted }}
             >
               {t.label}
             </button>
           );
         })}
+        <span className="w-px h-[18px] mx-0.5 shrink-0" style={{ background: border }} aria-hidden="true" />
+        <button
+          type="button"
+          aria-label="Collections"
+          title="Collections & Favourites"
+          aria-current={libraryTab === 'collections' ? 'page' : undefined}
+          onClick={() => {
+            setOpenCollectionId(null);
+            setLibraryTab('collections');
+          }}
+          className="w-9 h-9 rounded-full grid place-items-center cursor-pointer transition shrink-0"
+          style={libraryTab === 'collections' ? { background: accent, color: '#fff' } : { color: muted }}
+        >
+          <Folder size={17} />
+        </button>
       </div>
     </div>
   );

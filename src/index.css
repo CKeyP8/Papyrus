@@ -267,6 +267,15 @@ input[type="range"].reading-progress::-webkit-slider-thumb {
   user-select: text;
   -webkit-user-select: text;
 }
+.reader-para {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  transition: background-color 0.16s ease;
+}
+.reader-para[data-holding='true'] {
+  background: rgba(45, 90, 140, 0.09);
+}
 
 /* Book covers get a spine; wide article covers do not. */
 .book-cover {

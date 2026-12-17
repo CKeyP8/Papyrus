@@ -148,6 +148,61 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
   const sliderCount = isPdf ? doc.totalPages : 10001;
   const sliderFill = `${(100 * sliderIndex) / Math.max(1, sliderCount - 1)}%`;
   const swipe = useRef<{ x: number; y: number } | null>(null);
+  const longPress = useRef<{
+    x: number;
+    y: number;
+    pointerId: number;
+    el: HTMLElement;
+    timer: number;
+    tintTimer: number;
+  } | null>(null);
+  const longPressFired = useRef(false);
+  const suppressClickUntil = useRef(0);
+
+  const cancelLongPress = (recordRelease = false) => {
+    const lp = longPress.current;
+    if (lp) {
+      window.clearTimeout(lp.timer);
+      window.clearTimeout(lp.tintTimer);
+      delete lp.el.dataset.holding;
+      longPress.current = null;
+    }
+    if (recordRelease && longPressFired.current) {
+      longPressFired.current = false;
+      suppressClickUntil.current = performance.now() + 380;
+    }
+  };
+
+  const startLongPress = (
+    e: React.PointerEvent<HTMLParagraphElement>,
+    chapterIndex: number,
+    paraId: string,
+    text: string
+  ) => {
+    if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) {
+      cancelLongPress();
+      return;
+    }
+    cancelLongPress();
+    longPressFired.current = false;
+    const el = e.currentTarget;
+    const tintTimer = window.setTimeout(() => {
+      if (longPress.current?.el === el) el.dataset.holding = 'true';
+    }, 120);
+    const timer = window.setTimeout(() => {
+      if (longPress.current?.el !== el) return;
+      delete el.dataset.holding;
+      longPress.current = null;
+      longPressFired.current = true;
+      suppressClickUntil.current = performance.now() + 380;
+      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+        try { navigator.vibrate(10); } catch { /* ignore */ }
+      }
+      setExplain(null);
+      setSelectedPara({ chapterIdx: chapterIndex, paraId, text });
+    }, 500);
+    longPress.current = { x: e.clientX, y: e.clientY, pointerId: e.pointerId, el, timer, tintTimer };
+  };
 
   const chooseFormat = (mode: 'paged' | 'scroll') => {
     if (!isPdf) capture();
@@ -167,10 +222,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
     return (chapter?.paragraphs || []).map((p) => p.text).filter(Boolean);
   }, [doc.currentPage, doc.chapters, chapter, isPdf]);
 
-  // Stop speech when leaving reader
+  // Stop speech and pending long-press timers when leaving reader
   useEffect(() => {
     return () => {
       speechEngine.stop();
+      cancelLongPress();
     };
   }, [doc.id]);
 
@@ -477,13 +533,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
     return (
       <div key={p.id} data-paragraph={idx} className="relative mb-4">
         <p
-          onClick={(e) => {
-            if (!chromeVisible && !selectedPara) return;
-            e.stopPropagation();
-            if (isSelected) setSelectedPara(null);
-            else setSelectedPara({ chapterIdx: chIdx, paraId: p.id, text: p.text });
-          }}
-          className={`cursor-pointer transition rounded-md ${isSpeaking ? 'audio-speaking-block' : ''} ${
+          onPointerDown={(e) => startLongPress(e, chIdx, p.id, p.text)}
+          onContextMenu={(e) => e.preventDefault()}
+          className={`reader-para cursor-pointer transition rounded-md ${isSpeaking ? 'audio-speaking-block' : ''} ${
             p.isHeading ? 'font-bold mt-6 mb-2' : ''
           } ${p.isQuote ? 'pl-3.5 italic opacity-90' : ''}`}
           style={{
@@ -512,7 +564,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
         {isSelected && (
           <div
             onClick={(e) => e.stopPropagation()}
-            className="fixed top-[calc(max(env(safe-area-inset-top),10px)+58px)] left-1/2 -translate-x-1/2 z-40 rounded-2xl p-1 flex items-center gap-0.5 whitespace-nowrap font-ui"
+            onPointerDown={(e) => e.stopPropagation()}
+            className={`fixed left-1/2 -translate-x-1/2 z-40 rounded-2xl p-1 flex items-center gap-0.5 whitespace-nowrap font-ui transition-all duration-150 ${
+              chromeVisible
+                ? 'top-[calc(max(env(safe-area-inset-top),10px)+58px)]'
+                : 'top-[calc(max(env(safe-area-inset-top),10px)+10px)]'
+            }`}
             style={{ background: '#1B2130', color: '#E9ECF2', boxShadow: '0 16px 34px -10px rgba(0,0,0,.6)' }}
           >
             <span className="flex items-center gap-1.5 px-1.5">
@@ -811,7 +868,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
             if (now > wheelLatch.current) handleTurnPage(Math.sign(d));
             wheelLatch.current = now + 160;
           }}
+          onPointerMove={(e) => {
+            const lp = longPress.current;
+            if (!lp || lp.pointerId !== e.pointerId) return;
+            if (Math.hypot(e.clientX - lp.x, e.clientY - lp.y) > 10) {
+              cancelLongPress();
+            }
+          }}
+          onPointerUp={() => cancelLongPress(true)}
+          onPointerCancel={() => cancelLongPress(true)}
           onTouchStart={(e) => {
+            if (e.touches.length > 1) cancelLongPress();
             const touch = e.touches[0];
             swipe.current =
               paged &&
@@ -827,6 +894,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
             const dx = e.touches[0].clientX - start.x;
             const dy = e.touches[0].clientY - start.y;
             if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) {
+              cancelLongPress();
               const flow = viewport.current;
               if (flow) {
                 flow.style.transition = 'none';
@@ -835,6 +903,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
             }
           }}
           onTouchCancel={() => {
+            cancelLongPress(true);
             swipe.current = null;
             const flow = viewport.current;
             if (flow) {
@@ -843,6 +912,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
             }
           }}
           onTouchEnd={(e) => {
+            cancelLongPress(true);
             const start = swipe.current;
             swipe.current = null;
             const flow = viewport.current;
@@ -856,6 +926,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
             if (delta) handleTurnPage(delta);
           }}
           onClick={() => {
+            if (performance.now() < suppressClickUntil.current) {
+              suppressClickUntil.current = 0;
+              return;
+            }
             if (explain) setExplain(null);
             else if (selectedPara) setSelectedPara(null);
             else setChromeVisible((v) => !v);
@@ -883,6 +957,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
 
           <div
             ref={viewport}
+            onScroll={() => cancelLongPress()}
             className={`text-viewport no-scrollbar h-full ${paged ? 'is-paged' : 'overflow-y-auto'}`}
           >
             <div className={`text-flow ${fontCls}`}>
@@ -1274,7 +1349,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
           onClick={(e) => e.stopPropagation()}
           className="fixed left-3 right-3 max-w-xl mx-auto z-40 rounded-[20px] px-4 py-3.5 font-ui anim-sheet"
           style={{
-            bottom: 'calc(max(env(safe-area-inset-bottom), 12px) + 118px)',
+            bottom: chromeVisible
+              ? 'calc(max(env(safe-area-inset-bottom), 12px) + 118px)'
+              : 'max(env(safe-area-inset-bottom), 18px)',
             background: chromeTheme.dark ? '#2C2C2E' : '#FFFFFF',
             color: chromeTheme.text,
             boxShadow: `0 20px 44px -16px rgba(0,0,0,.45), inset 0 0 0 1px ${chromeTheme.border}`

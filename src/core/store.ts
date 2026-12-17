@@ -43,8 +43,8 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
 interface PapyrusState {
   hydrated: boolean;
   view: 'library' | 'reader';
-  libraryTab: 'library' | 'notebook' | 'settings';
-  libraryFilter: 'all' | PlatformSource;
+  libraryTab: 'library' | 'collections' | 'notebook' | 'settings';
+  libraryFilter: 'all' | 'articles' | PlatformSource;
   documents: PapyrusDocument[];
   activeDocId: string | null;
   highlights: HighlightItem[];
@@ -56,8 +56,8 @@ interface PapyrusState {
   showToast: (message: string) => void;
   openDocument: (id: string) => void;
   goToLibrary: () => void;
-  setLibraryTab: (tab: 'library' | 'notebook' | 'settings') => void;
-  setLibraryFilter: (filter: 'all' | PlatformSource) => void;
+  setLibraryTab: (tab: 'library' | 'collections' | 'notebook' | 'settings') => void;
+  setLibraryFilter: (filter: 'all' | 'articles' | PlatformSource) => void;
 
   addDocument: (doc: PapyrusDocument, binaryBlob?: { buffer: ArrayBuffer; mimeType: string }) => Promise<void>;
   deleteDocument: (id: string) => Promise<void>;
@@ -195,7 +195,10 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
 
     // If the active platform filter no longer has any items, automatically reset to 'all'
     const filterStillValid =
-      libraryFilter === 'all' || remainingDocs.some((d) => d.platform === libraryFilter);
+      libraryFilter === 'all' ||
+      (libraryFilter === 'articles'
+        ? remainingDocs.some((d) => d.kind === 'article')
+        : remainingDocs.some((d) => d.platform === libraryFilter));
 
     set({
       documents: remainingDocs,
