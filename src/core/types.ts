@@ -77,6 +77,22 @@ export interface AiChatMessage {
   createdAt: number;
 }
 
+export interface ChatThread {
+  id: string;
+  title: string;
+  messages: AiChatMessage[];
+  updatedAt: number;
+  pinned?: boolean;
+}
+
+export interface PersonalNote {
+  id: string;
+  title: string;
+  text: string;
+  updatedAt: number;
+  pinned?: boolean;
+}
+
 /** Character offset in the original chapter. A negative paragraph denotes the chapter header. */
 export interface TextPosition {
   paragraph: number;
@@ -96,6 +112,9 @@ export interface PapyrusDocument {
   /** Original post cover / EPUB cover / PDF page-1 thumbnail (data URL or remote URL) */
   coverImage?: string;
   coverTone?: string;
+  jacketColor?: string;
+  /** Import-only alternatives. Discarded after preparing a cover. */
+  coverCandidates?: string[];
   /** True if we found an authentic cover image; false triggers the platform-logo fallback cover */
   hasOriginalCover: boolean;
   fileSize?: string;
@@ -125,7 +144,9 @@ export interface PapyrusDocument {
   // Cached AI artifacts
   summary?: AiSummary;
   recap?: AiRecap;
-  chatHistory: AiChatMessage[];
+  /** Older imports have one conversation. Migrate it when loading the library. */
+  chatHistory?: AiChatMessage[];
+  chats?: ChatThread[];
 }
 
 export type ReadingProgress = Pick<PapyrusDocument,
@@ -140,6 +161,8 @@ export interface HighlightItem {
   color: HighlightColor;
   text: string;
   note: string;
+  updatedAt?: number;
+  pinned?: boolean;
   createdAt: number;
 }
 

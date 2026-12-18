@@ -67,14 +67,35 @@ body,
 .reader-body {
   display: flex;
   flex-direction: column;
-  padding-top: calc(max(env(safe-area-inset-top), 10px) + 66px);
-  padding-bottom: calc(max(env(safe-area-inset-bottom), 12px) + 112px);
-}
-.reader-body.chrome-hidden {
+  /* Chrome overlays one stable viewport. Only audio reserves extra space. */
   padding-top: calc(max(env(safe-area-inset-top), 10px) + 6px);
   padding-bottom: max(env(safe-area-inset-bottom), 12px);
 }
-.reader-body.chrome-hidden.has-audio {
+.reader-body::before, .reader-body::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  pointer-events: none;
+  z-index: 4;
+  transition: opacity 180ms ease;
+}
+.reader-body::before {
+  top: 0;
+  height: calc(max(env(safe-area-inset-top), 10px) + 64px);
+  background: linear-gradient(var(--page-bg) 64%, transparent);
+}
+.reader-body::after {
+  bottom: 0;
+  height: calc(max(env(safe-area-inset-bottom), 12px) + 139px);
+  background: linear-gradient(transparent, var(--page-bg) 26%);
+}
+.reader-body.chrome-hidden::before, .reader-body.chrome-hidden::after { opacity: 0; }
+.text-flow > [data-hero], .text-flow > section:first-child > header { padding-top: 54px; }
+.reader-controls { transition-property: opacity, transform; }
+@media (prefers-reduced-motion: reduce) {
+  .reader-controls, .reader-body::before, .reader-body::after { transition: none; }
+}
+.reader-body.has-audio {
   padding-bottom: calc(max(env(safe-area-inset-bottom), 12px) + 122px);
 }
 .text-viewport {

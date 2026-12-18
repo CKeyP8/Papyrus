@@ -5,7 +5,7 @@ A calm, offline-first personal iOS reader (PWA) for **EPUB books**, **PDF docume
 ## Features
 
 - **Unified Local Library (IndexedDB + Offline PWA):** Upload `.epub` and `.pdf` files directly from the iPhone **Files** app. Books, highlights, notes, bookmarks, and AI summaries live locally on your device.
-- **Original Covers + Platform-Logo Fallbacks:** Uses the post's or book's original cover image first, falling back cleanly to official **X, Reddit, Medium, Hacker News, Substack, EPUB, and PDF** covers when none exists.
+- **Article covers:** The importer checks multiple images and saves a local copy when the source permits it. Wide artwork stays wide in Latest articles and fits inside a portrait jacket in All items.
 - **Dynamic Platform Filter Pills:** Filter pills stay hidden until you add at least one item from that platform/format.
 - **Apple Books-Style EPUB & Article Reader:** 4 iOS reading themes (*Paper, Sepia, Quiet, Midnight OLED*), 4 typefaces, dynamic font size/spacing/margins, Pages and Long scroll modes, highlights (4 colors) + Markdown-exportable Notebook, bookmarks, and in-document search.
 - **PDFKit-Inspired PDF Reader:** HiDPI PDF.js canvas rendering, Pages & Long scroll, Zoom (with double-tap), **Auto-Crop Margins**, 4 PDF color filters (*Original, Sepia, Smart Dark, OLED*), page list/outline, and full-text search.
@@ -18,9 +18,19 @@ Tap the heart on a cover to add or remove a favourite. Tap **Favourites** to fil
 
 Use **•••** on a cover to add a title to multiple collections. You can also use the heart and folder in the reader's **Contents** panel. Favourites, collections and reading progress are saved in this browser on this device.
 
+For articles saved from a link, tap **Find cover** or use **••• → Refresh cover** to check the source again. Only the artwork changes. Sites that block downloads may require an internet connection to show their images.
+
+## Use Notebook
+
+**Notes** opens first. Tap **New note** for an independent note or hold a paragraph in the reader and choose **Note**. Open the passage link on an attached note to return to the text. **Highlights** keeps your marked passages, even when you remove an attached note. **Copy Markdown** includes your personal notes and highlights.
+
+**Chats** lets you search conversations across titles. Use **New chat** to start a separate discussion or **•••** to pin, rename or delete one. The reader’s **Ask** button opens chats for the current item. Older conversations stay with their original document. Only the selected conversation’s recent messages are used for follow-ups.
+
+Tap **Summary** from Continue Reading or the article reader. A successful summary is saved locally. If a request fails, check AI settings or tap **Try again**.
+
 ## Resume an EPUB, PDF or article
 
-Open a title or tap **Continue Reading**. EPUBs and PDFs start in **Pages**, and articles start in **Long scroll**. Tap the format in the bottom bar to switch, or choose a format under **Aa**. Each title remembers its format and position, and switching keeps the line you were reading on screen.
+Open a title or tap **Continue Reading**. Tap the middle of the text to hide or show the controls without moving your place. EPUBs and PDFs start in **Pages**, and articles start in **Long scroll**. Tap the format in the bottom bar to switch, or choose a format under **Aa**. Each title remembers its format and position, and switching keeps the line you were reading on screen.
 
 - In **Pages**, swipe left to advance and right to go back. You can also tap either edge or use the arrows. Page numbers cover the whole book and adjust to the screen and font size. Right after you open a book or change the text size, they're estimates; they become exact within a few seconds.
 - In **Long scroll**, scroll continuously through chapter boundaries. The arrows move by a little less than a screen.

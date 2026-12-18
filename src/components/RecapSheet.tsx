@@ -1,9 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlignLeft, History, Loader2, Play, X } from 'lucide-react';
 import { generateDocumentSummary, generateRecap, recapKey } from '../core/aiClient';
 import { usePapyrusStore } from '../core/store';
 import type { ThemePalette } from '../core/themes';
 import type { PapyrusDocument } from '../core/types';
+
+// Reopening a sheet while a request is pending must not start another paid request.
+const pending = new Map<string, Promise<void>>();
 
 interface RecapSheetProps {
   doc: PapyrusDocument;
@@ -21,36 +24,56 @@ interface RecapSheetProps {
 export const RecapSheet: React.FC<RecapSheetProps> = ({ doc, theme, placeLabel, onClose, onOpenSettings }) => {
   const { settings, saveRecap, saveSummary } = usePapyrusStore();
   const isArticle = doc.kind === 'article';
-  const key = recapKey(doc);
-  const cached = isArticle ? doc.summary : doc.recap?.upTo === key ? doc.recap : undefined;
-  const [loading, setLoading] = useState(!cached);
+  const [attempt, setAttempt] = useState(0);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const started = useRef(false);
+  const [position] = useState(doc);
+  const requestKey = doc.id + (isArticle ? ':article' : ':' + recapKey(position));
+  const cached = isArticle ? doc.summary : doc.recap?.upTo === recapKey(position) ? doc.recap : undefined;
+  const story = cached && ('story' in cached ? cached.story : cached.tldr);
+  const points = cached && ('recent' in cached ? cached.recent : cached.bullets);
+  const usable = typeof story === 'string' && !!story.trim() && story !== 'No response received.';
 
   useEffect(() => {
-    if (cached || started.current) return;
-    started.current = true;
-    (async () => {
-      try {
-        if (isArticle) await saveSummary(doc.id, await generateDocumentSummary(doc, settings.ai));
-        else await saveRecap(doc.id, await generateRecap(doc, settings.ai));
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'AI request failed.');
-      } finally {
-        setLoading(false);
-      }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (usable) return;
+    let active = true;
+    setLoading(true);
+    setError('');
+    let request = pending.get(requestKey);
+    if (!request) {
+      request = (async () => {
+        if (isArticle) await saveSummary(position.id, await generateDocumentSummary(position, settings.ai));
+        else await saveRecap(position.id, await generateRecap(position, settings.ai));
+      })().finally(() => pending.delete(requestKey));
+      pending.set(requestKey, request);
+    }
+    request
+      .catch((err) => {
+        if (active) setError(err instanceof Error ? err.message : 'AI request failed.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [requestKey, position, attempt, isArticle, saveSummary, saveRecap, settings.ai]);
 
   const sheetBg = theme.dark ? '#1C1C1E' : theme.bg;
-  const story = isArticle ? doc.summary?.tldr : cached && 'story' in cached ? cached.story : undefined;
-  const points = isArticle ? doc.summary?.bullets : cached && 'recent' in cached ? cached.recent : undefined;
-  const chapters = doc.kind === 'epub' ? `Chapters 1–${doc.currentChapter + 1}` : doc.kind === 'pdf' ? `Pages 1–${doc.currentPage + 1}` : doc.title;
+  const chapters =
+    doc.kind === 'epub'
+      ? `Chapters 1–${doc.currentChapter + 1}`
+      : doc.kind === 'pdf'
+        ? `Pages 1–${doc.currentPage + 1}`
+        : doc.title;
   const Icon = isArticle ? AlignLeft : History;
 
   return (
-    <div onClick={onClose} className="fixed inset-0 z-50 flex flex-col justify-end font-ui" style={{ background: 'rgba(15,23,42,0.32)' }}>
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex flex-col justify-end font-ui"
+      style={{ background: 'rgba(15,23,42,0.32)' }}
+    >
       <div
         role="dialog"
         aria-label={isArticle ? 'Summary' : 'Recap'}
@@ -89,7 +112,15 @@ export const RecapSheet: React.FC<RecapSheetProps> = ({ doc, theme, placeLabel, 
           )}
           {!loading && error && (
             <div className="font-ui text-[13px] rounded-2xl p-3" style={{ background: `${theme.accent}12` }}>
-              <p>{error}</p>
+              <p role="alert">{error}</p>
+              <button
+                type="button"
+                onClick={() => setAttempt((n) => n + 1)}
+                className="mt-2 mr-2 px-3 py-1.5 rounded-full text-xs font-semibold"
+                style={{ background: theme.accent, color: '#fff' }}
+              >
+                Try again
+              </button>
               <button
                 type="button"
                 onClick={onOpenSettings}
@@ -100,10 +131,13 @@ export const RecapSheet: React.FC<RecapSheetProps> = ({ doc, theme, placeLabel, 
               </button>
             </div>
           )}
-          {!loading && story && <p>{story}</p>}
-          {!loading && points && points.length > 0 && (
+          {!loading && usable && <p>{story}</p>}
+          {!loading && usable && Array.isArray(points) && points.length > 0 && (
             <>
-              <div className="font-ui text-[10.5px] font-semibold uppercase tracking-[.12em] mt-4 mb-1.5" style={{ color: theme.muted }}>
+              <div
+                className="font-ui text-[10.5px] font-semibold uppercase tracking-[.12em] mt-4 mb-1.5"
+                style={{ color: theme.muted }}
+              >
                 {isArticle ? 'Key points' : 'Just before you stopped'}
               </div>
               <ul className="list-disc pl-5 text-[15px] space-y-1">

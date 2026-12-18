@@ -4,7 +4,8 @@ import { create } from 'zustand';
 import { storageAdapter } from '../platform/storage';
 import { AI_PROVIDER_PRESETS } from './aiClient';
 import type {
-  AiChatMessage,
+  ChatThread,
+  PersonalNote,
   AiRecap,
   AiSummary,
   BookmarkItem,
@@ -40,6 +41,8 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   }
 };
 
+type ReaderIntent = 'recap' | { chatId: string | null } | { highlight: HighlightItem } | null;
+
 interface PapyrusState {
   hydrated: boolean;
   view: 'library' | 'reader';
@@ -47,6 +50,11 @@ interface PapyrusState {
   libraryFilter: 'all' | 'articles' | PlatformSource;
   documents: PapyrusDocument[];
   activeDocId: string | null;
+  notebookTab: 'Notes' | 'Highlights' | 'Chats';
+  setNotebookTab: (tab: PapyrusState['notebookTab']) => void;
+  notes: PersonalNote[];
+  saveNotes: (notes: PersonalNote[]) => Promise<void>;
+  updateHighlight: (highlight: HighlightItem) => Promise<void>;
   highlights: HighlightItem[];
   bookmarks: BookmarkItem[];
   settings: ReaderSettings;
@@ -66,10 +74,14 @@ interface PapyrusState {
   saveSummary: (id: string, summary: AiSummary) => Promise<void>;
   saveRecap: (id: string, recap: AiRecap) => Promise<void>;
   /** Something to show as soon as the reader opens, such as the recap. */
-  readerIntent: 'recap' | null;
-  setReaderIntent: (intent: 'recap' | null) => void;
-  appendChatMessages: (id: string, messages: AiChatMessage[]) => Promise<void>;
-  clearChatHistory: (id: string) => Promise<void>;
+  readerIntent: ReaderIntent;
+  setReaderIntent: (intent: ReaderIntent) => void;
+  saveChat: (docId: string, chat: ChatThread) => Promise<void>;
+  deleteChat: (docId: string, chatId: string) => Promise<void>;
+  updateCover: (
+    docId: string,
+    cover: Pick<PapyrusDocument, 'coverImage' | 'coverTone' | 'hasOriginalCover' | 'jacketColor'>
+  ) => Promise<void>;
 
   upsertHighlight: (
     docId: string,
@@ -96,6 +108,27 @@ interface PapyrusState {
   updateAiSettings: (patch: Partial<ReaderSettings['ai']>) => Promise<void>;
 }
 
+async function persistDocument(doc: PapyrusDocument) {
+  const store = usePapyrusStore;
+  const previous = store.getState().documents.find((d) => d.id === doc.id);
+  if (!previous) return;
+  store.setState((s) => ({ documents: s.documents.map((d) => (d.id === doc.id ? doc : d)) }));
+  try {
+    await storageAdapter.saveDocument(doc);
+  } catch (error) {
+    // Keep progress and other fields that changed while the write was pending.
+    const changed = Object.keys(doc) as (keyof PapyrusDocument)[];
+    store.setState((s) => ({
+      documents: s.documents.map((d) => {
+        if (d.id !== doc.id) return d;
+        const rollback = changed.filter((k) => doc[k] !== previous[k] && d[k] === doc[k]);
+        return { ...d, ...Object.fromEntries(rollback.map((k) => [k, previous[k]])) };
+      })
+    }));
+    throw error;
+  }
+}
+
 let toastTimer: number | null = null;
 
 export const usePapyrusStore = create<PapyrusState>((set, get) => ({
@@ -105,6 +138,9 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
   libraryFilter: 'all',
   documents: [],
   activeDocId: null,
+  notebookTab: 'Notes',
+  setNotebookTab: (notebookTab) => set({ notebookTab }),
+  notes: [],
   highlights: [],
   bookmarks: [],
   settings: DEFAULT_SETTINGS,
@@ -112,14 +148,30 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
 
   hydrate: async () => {
     if (get().hydrated) return;
-    const [documents, highlights, bookmarks, savedSettings, shelves] = await Promise.all([
+    const [documents, highlights, bookmarks, savedSettings, shelves, notes] = await Promise.all([
       storageAdapter.loadAllDocuments(),
       storageAdapter.loadHighlights(),
       storageAdapter.loadBookmarks(),
       storageAdapter.loadSettings(),
-      storageAdapter.loadShelves()
+      storageAdapter.loadShelves(),
+      storageAdapter.loadNotes()
     ]);
-    restoreShelves(shelves, new Set(documents.map(doc => doc.id)));
+    // Convert in memory first. The next document save persists the same messages.
+    for (const doc of documents) {
+      const messages = doc.chatHistory;
+      if (!doc.chats && messages?.length) {
+        doc.chats = [
+          {
+            id: 'legacy-' + doc.id,
+            title: messages.find((m) => m.role === 'user')?.content.slice(0, 65) || 'Earlier conversation',
+            messages,
+            updatedAt: messages[messages.length - 1].createdAt || doc.addedAt
+          }
+        ];
+        delete doc.chatHistory;
+      }
+    }
+    restoreShelves(shelves, new Set(documents.map((doc) => doc.id)));
 
     const mergedSettings: ReaderSettings = {
       ...DEFAULT_SETTINGS,
@@ -132,6 +184,7 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
 
     set({
       hydrated: true,
+      notes,
       documents,
       highlights,
       bookmarks,
@@ -149,13 +202,22 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
   },
 
   openDocument: (id) => {
-    const docs = get().documents.map((d) =>
-      d.id === id ? { ...d, lastOpenedAt: Date.now() } : d
-    );
+    const docs = get().documents.map((d) => (d.id === id ? { ...d, lastOpenedAt: Date.now() } : d));
     const found = docs.find((d) => d.id === id);
     if (!found) return;
-    const { currentChapter, currentPage, totalPages, progressPct, position, readMode, pageOffset, lastOpenedAt } = found;
-    storageAdapter.saveProgress(id, { currentChapter, currentPage, totalPages, progressPct, position, readMode, pageOffset, lastOpenedAt })
+    const { currentChapter, currentPage, totalPages, progressPct, position, readMode, pageOffset, lastOpenedAt } =
+      found;
+    storageAdapter
+      .saveProgress(id, {
+        currentChapter,
+        currentPage,
+        totalPages,
+        progressPct,
+        position,
+        readMode,
+        pageOffset,
+        lastOpenedAt
+      })
       .catch(() => get().showToast('Could not save reading progress'));
     set({
       documents: docs.sort((a, b) => b.lastOpenedAt - a.lastOpenedAt),
@@ -253,45 +315,47 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
     const docs = get().documents;
     const target = docs.find((d) => d.id === id);
     if (!target) return;
-    const updated: PapyrusDocument = { ...target, recap };
-    set({ documents: docs.map((d) => (d.id === id ? updated : d)) });
-    await storageAdapter.saveDocument(updated);
+    await persistDocument({ ...target, recap });
   },
 
   saveSummary: async (id, summary) => {
     const docs = get().documents;
     const target = docs.find((d) => d.id === id);
     if (!target) return;
-    const updated: PapyrusDocument = { ...target, summary };
-    set({ documents: docs.map((d) => (d.id === id ? updated : d)) });
-    await storageAdapter.saveDocument(updated);
+    await persistDocument({ ...target, summary });
   },
 
-  appendChatMessages: async (id, messages) => {
-    const docs = get().documents;
-    const target = docs.find((d) => d.id === id);
-    if (!target) return;
-    const updated: PapyrusDocument = {
-      ...target,
-      chatHistory: [...(target.chatHistory || []), ...messages]
-    };
-    set({ documents: docs.map((d) => (d.id === id ? updated : d)) });
-    await storageAdapter.saveDocument(updated);
+  saveChat: async (docId, chat) => {
+    const doc = get().documents.find((d) => d.id === docId);
+    if (!doc) return;
+    const chats = [chat, ...(doc.chats ?? []).filter((c) => c.id !== chat.id)];
+    await persistDocument({ ...doc, chats });
   },
 
-  clearChatHistory: async (id) => {
-    const docs = get().documents;
-    const target = docs.find((d) => d.id === id);
-    if (!target) return;
-    const updated: PapyrusDocument = { ...target, chatHistory: [] };
-    set({ documents: docs.map((d) => (d.id === id ? updated : d)) });
-    await storageAdapter.saveDocument(updated);
+  deleteChat: async (docId, chatId) => {
+    const doc = get().documents.find((d) => d.id === docId);
+    if (doc) await persistDocument({ ...doc, chats: doc.chats?.filter((c) => c.id !== chatId) });
+  },
+
+  updateCover: async (docId, cover) => {
+    const doc = get().documents.find((d) => d.id === docId);
+    if (doc) await persistDocument({ ...doc, ...cover });
+  },
+
+  saveNotes: async (notes) => {
+    await storageAdapter.saveNotes(notes);
+    set({ notes });
+  },
+
+  updateHighlight: async (highlight) => {
+    await storageAdapter.saveHighlight(highlight);
+    set((s) => ({ highlights: s.highlights.map((h) => (h.id === highlight.id ? highlight : h)) }));
   },
 
   upsertHighlight: async (docId, chapterIdx, pageIdx, paraId, text, color, note) => {
     const existing = get().highlights.find((h) => h.docId === docId && h.paraId === paraId);
     const hl: HighlightItem = existing
-      ? { ...existing, color, note: note !== undefined ? note : existing.note }
+      ? { ...existing, color, note: note ?? existing.note, updatedAt: Date.now() }
       : {
           id: `hl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           docId,
@@ -306,9 +370,7 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
 
     await storageAdapter.saveHighlight(hl);
     set((s) => ({
-      highlights: existing
-        ? s.highlights.map((x) => (x.id === hl.id ? hl : x))
-        : [hl, ...s.highlights]
+      highlights: existing ? s.highlights.map((x) => (x.id === hl.id ? hl : x)) : [hl, ...s.highlights]
     }));
   },
 
@@ -319,7 +381,9 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
 
   toggleBookmark: async (docId, chapterIdx, pageIdx, label, snippet, position) => {
     const existing = get().bookmarks.find(
-      (b) => b.docId === docId && b.chapterIdx === chapterIdx &&
+      (b) =>
+        b.docId === docId &&
+        b.chapterIdx === chapterIdx &&
         (b.position && position
           ? b.position.paragraph === position.paragraph && b.position.offset === position.offset
           : b.pageIdx === pageIdx)

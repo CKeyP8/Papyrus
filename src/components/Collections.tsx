@@ -9,6 +9,7 @@ import {
   Folder,
   FolderPlus,
   Heart,
+  ImagePlus,
   Library,
   Pencil,
   Trash2,
@@ -18,7 +19,51 @@ import { usePapyrusStore } from '../core/store';
 import { useShelves, toggle, type Collection } from '../core/shelves';
 import type { PapyrusDocument } from '../core/types';
 import { SmartBookCover } from './PlatformLogo';
+import { importArticleFromUrl } from '../core/linkAdapters';
+import { prepareCover } from '../platform/cover';
 import './collections.css';
+
+function FindCover({ doc, inMenu = false }: { doc: PapyrusDocument; inMenu?: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState('');
+  if (doc.kind !== 'article' || !doc.sourceUrl) return null;
+  const source = doc.sourceUrl;
+  const refresh = async () => {
+    const { settings, updateCover, showToast } = usePapyrusStore.getState();
+    setBusy(true);
+    setProblem('');
+    try {
+      const fresh = await importArticleFromUrl(source, settings.workerUrl);
+      await prepareCover(fresh, settings.workerUrl);
+      if (!fresh.coverImage || !fresh.hasOriginalCover) throw new Error('No cover found');
+      if (doc.coverImage?.startsWith('data:') && !fresh.coverImage.startsWith('data:')) {
+        setProblem('Kept your offline cover. The new one is online only.');
+        return;
+      }
+      const { coverImage, coverTone, hasOriginalCover, jacketColor } = fresh;
+      await updateCover(doc.id, { coverImage, coverTone, hasOriginalCover, jacketColor });
+      if (inMenu) useShelves.getState().open(null);
+      showToast(coverImage.startsWith('data:') ? 'Cover saved offline' : 'Cover found · online only');
+    } catch {
+      setProblem('Couldn’t update the cover. Try again when online.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <button className={inMenu ? 'shelf-row' : 'find-cover'} onClick={refresh} disabled={busy}>
+        {inMenu && <ImagePlus size={18} />}
+        {busy ? 'Checking…' : doc.hasOriginalCover ? 'Refresh cover' : 'Find cover'}
+      </button>
+      {problem && (
+        <small role="alert" className="text-xs">
+          {problem}
+        </small>
+      )}
+    </>
+  );
+}
 
 export function ShelfFilters() {
   const { selection, select, favourites, collections, open, error } = useShelves();
@@ -93,22 +138,32 @@ export function ShelfItem({ doc, wide = false }: { doc: PapyrusDocument; wide?: 
       </button>
       {fresh && <span className="shelf-new" aria-label="Unread" />}
       <div className="shelf-actions">
-        <button
-          aria-pressed={loved}
-          aria-label={`Favourite ${doc.title}`}
-          onClick={() => toggleFavourite(doc.id)}
-        >
+        <button aria-pressed={loved} aria-label={`Favourite ${doc.title}`} onClick={() => toggleFavourite(doc.id)}>
           <Heart size={16} fill={loved ? '#ff4768' : 'none'} color={loved ? '#ff4768' : 'white'} />
         </button>
         <button aria-label={`Organise ${doc.title}`} onClick={() => open({ item: doc.id })}>
           <Ellipsis size={17} />
         </button>
       </div>
-      <div className={`font-display font-semibold leading-snug mt-2 ${wide ? 'text-[14.5px] line-clamp-2' : 'text-[13px] line-clamp-2'}`}>
-        {doc.title}
-      </div>
-      <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--dim)' }}>
-        {meta}
+      {isArticle && !wide && (
+        <div className="jacketMeta">
+          <span>{doc.chapters[0]?.readTime} read</span>
+          {!doc.hasOriginalCover && doc.sourceUrl ? (
+            <FindCover doc={doc} />
+          ) : (
+            <span>{doc.progressPct > 1 ? doc.progressPct + '%' : 'Unread'}</span>
+          )}
+        </div>
+      )}
+      <div className="original-caption">
+        <div
+          className={`font-display font-semibold leading-snug mt-2 ${wide ? 'text-[14.5px] line-clamp-2' : 'text-[13px] line-clamp-2'}`}
+        >
+          {doc.title}
+        </div>
+        <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--dim)' }}>
+          {meta}
+        </div>
       </div>
       {doc.progressPct > 1 && doc.progressPct < 100 && (
         <div className="shelf-progress" aria-label={`${doc.progressPct}% read`}>
@@ -132,11 +187,7 @@ export function ReaderShelfActions({ doc }: { doc: PapyrusDocument }) {
       >
         <Heart size={19} fill={loved ? '#ff375f' : 'none'} color="#ff375f" />
       </button>
-      <button
-        aria-label={'Organise ' + doc.title}
-        title="Add to collections"
-        onClick={() => open({ item: doc.id })}
-      >
+      <button aria-label={'Organise ' + doc.title} title="Add to collections" onClick={() => open({ item: doc.id })}>
         <FolderPlus size={20} color="var(--blue)" />
       </button>
     </div>
@@ -183,11 +234,11 @@ export function CollectionsSheet() {
   const [query, setQuery] = useState('');
   const [confirm, setConfirm] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
-  const item = sheet && typeof sheet === 'object' && 'item' in sheet ? documents.find((d) => d.id === sheet.item) : null;
+  const item =
+    sheet && typeof sheet === 'object' && 'item' in sheet ? documents.find((d) => d.id === sheet.item) : null;
   const editing = draft && collections.some((c) => c.id === draft.id);
   const name = draft?.name.trim();
-  const duplicate =
-    name && collections.some((c) => c.id !== draft?.id && c.name.toLowerCase() === name.toLowerCase());
+  const duplicate = name && collections.some((c) => c.id !== draft?.id && c.name.toLowerCase() === name.toLowerCase());
   const close = () => open(null);
   const exitDraft = () => {
     setConfirm(false);
@@ -232,22 +283,12 @@ export function CollectionsSheet() {
         <div className="mx-auto w-9 h-1 rounded-full bg-neutral-400/40 mb-3 shrink-0" />
         <div className="flex items-center justify-between mb-3 gap-2">
           {draft && (
-            <button
-              className="back"
-              onClick={exitDraft}
-              aria-label="Cancel changes"
-            >
+            <button className="back" onClick={exitDraft} aria-label="Cancel changes">
               <ChevronLeft size={21} />
             </button>
           )}
           <h2 className="font-bold text-xl tracking-tight flex-1 truncate">
-            {draft
-              ? editing
-                ? 'Edit collection'
-                : 'New collection'
-              : item
-                ? 'Add to collections'
-                : 'Collections'}
+            {draft ? (editing ? 'Edit collection' : 'New collection') : item ? 'Add to collections' : 'Collections'}
           </h2>
           {draft ? (
             <button className="save" disabled={!name || Boolean(duplicate)} onClick={commit}>
@@ -363,9 +404,7 @@ export function CollectionsSheet() {
                   </button>
                 )}
                 {!collections.length && (
-                  <p className="px-4 py-3 text-sm opacity-70">
-                    Create a collection to group books, articles and PDFs.
-                  </p>
+                  <p className="px-4 py-3 text-sm opacity-70">Create a collection to group books, articles and PDFs.</p>
                 )}
                 {collections.map((c) => {
                   const checked = item ? c.items.includes(item.id) : selection === c.id;
@@ -398,6 +437,7 @@ export function CollectionsSheet() {
               <button className="shelf-row new" onClick={() => edit()}>
                 <FolderPlus size={20} /> New collection
               </button>
+              {item && <FindCover doc={item} inMenu />}
               {item && view === 'library' && (
                 <button
                   className="shelf-row danger"

@@ -96,6 +96,7 @@ export function App() {
         {
           background: pageBg,
           '--back': isOled ? '#121214' : dark ? '#17171a' : isSepia ? '#EFE5D1' : '#F7F4EE',
+          '--button-fg': dark ? '#131d2a' : '#fff',
           '--panel': isOled ? '#1C1C1E' : dark ? '#27272b' : isSepia ? '#FBF6EC' : '#FFF',
           '--stroke': dark ? '#ffffff24' : isSepia ? 'rgba(92,69,43,0.14)' : 'rgba(21,25,34,0.08)',
           '--blue': dark ? '#8FB6E0' : isSepia ? '#B5651D' : '#2D5A8C',

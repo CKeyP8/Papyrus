@@ -1,6 +1,6 @@
 import type { Shelves } from '../core/shelves';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { BookmarkItem, HighlightItem, PapyrusDocument, ReaderSettings, ReadingProgress } from '../core/types';
+import type { BookmarkItem, HighlightItem, PersonalNote, PapyrusDocument, ReaderSettings, ReadingProgress } from '../core/types';
 
 interface PapyrusDB extends DBSchema {
   documents: {
@@ -159,6 +159,16 @@ export const storageAdapter = {
   async saveShelves(data: Shelves): Promise<void> {
     const db = await getDb();
     await db.put('meta', { key: 'shelves', data });
+  },
+
+  async loadNotes(): Promise<PersonalNote[]> {
+    const db = await getDb();
+    return (await db.get('meta', 'personalNotes'))?.data as PersonalNote[] ?? [];
+  },
+
+  async saveNotes(notes: PersonalNote[]) {
+    const db = await getDb();
+    await db.put('meta', { key: 'personalNotes', data: notes });
   },
 
   async loadSettings(): Promise<Partial<ReaderSettings> | null> {

@@ -1,15 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowUp, Loader2, MessageCircleQuestion, Settings, Trash2, X } from 'lucide-react';
+import { ArrowUp, Loader2, MessageCircleQuestion, Settings, History, Plus, Search, X } from 'lucide-react';
 import { AI_PROVIDER_PRESETS, askDocumentAi, citationLabel, parseCitations, type Citation } from '../core/aiClient';
 import { usePapyrusStore } from '../core/store';
 import type { ThemePalette } from '../core/themes';
 import type { AiChatMessage, PapyrusDocument } from '../core/types';
 
+import { ChatList } from './ChatList';
+
 interface AiChatSheetProps {
   doc: PapyrusDocument;
   theme: ThemePalette;
-  /** Sent as soon as the sheet opens. */
-  initialPrompt?: string;
+  initialChatId?: string | null;
   /** Passage the next question is about (Ask from the selection menu). */
   quote?: string;
   onClose: () => void;
@@ -28,13 +29,7 @@ function AnswerText({ doc, text, onCite }: { doc: PapyrusDocument; text: string;
         const c = m && citations.find((x) => x.label === `${m[1] === '¶' ? '¶' : m[1] + ' '}${m[2]}`);
         if (!c) return <React.Fragment key={i}>{part}</React.Fragment>;
         return (
-          <button
-            key={i}
-            type="button"
-            onClick={() => onCite(c)}
-            className="cite-chip"
-            aria-label={`Open ${c.label}`}
-          >
+          <button key={i} type="button" onClick={() => onCite(c)} className="cite-chip" aria-label={`Open ${c.label}`}>
             {c.label}
           </button>
         );
@@ -46,20 +41,26 @@ function AnswerText({ doc, text, onCite }: { doc: PapyrusDocument; text: string;
 export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   doc,
   theme,
-  initialPrompt,
+  initialChatId,
   quote,
   onClose,
   onOpenSettings,
   onCite
 }) => {
-  const { settings, appendChatMessages, clearChatHistory } = usePapyrusStore();
+  const { settings, saveChat, documents, openDocument, setReaderIntent } = usePapyrusStore();
+  const [chatId, setChatId] = useState(initialChatId === undefined && !doc.chats?.length ? null : initialChatId);
+  const [all, setAll] = useState(false);
+  const [search, setSearch] = useState('');
+  const chats = doc.chats ?? [];
+  const history = chatId === undefined;
+  const chat = chats.find((c) => c.id === chatId);
+  const messages = chat?.messages ?? [];
   const [input, setInput] = useState('');
   const [about, setAbout] = useState(quote);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const ranInitialRef = useRef(false);
 
   const preset = AI_PROVIDER_PRESETS[settings.ai.provider];
   const sheetBg = theme.dark ? '#1C1C1E' : theme.bg;
@@ -68,6 +69,14 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
     doc.kind === 'article'
       ? 'This article'
       : `${doc.title} · up to ${citationLabel(doc, doc.kind === 'pdf' ? doc.currentPage : doc.currentChapter)}`;
+
+  const select = (next?: string | null) => {
+    setInput('');
+    setSearch('');
+    setError('');
+    setAbout(undefined);
+    setChatId(next);
+  };
 
   const sendQuestion = async (question: string) => {
     const q = question.trim();
@@ -79,15 +88,28 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
     setLoading(true);
     const userMsg: AiChatMessage = { id: `u-${Date.now()}`, role: 'user', content: asked, createdAt: Date.now() };
     try {
-      const answer = await askDocumentAi(doc, doc.chatHistory || [], asked, settings.ai);
+      const answer = await askDocumentAi(doc, messages, asked, settings.ai);
       const aiMsg: AiChatMessage = {
         id: `a-${Date.now() + 1}`,
         role: 'assistant',
         content: answer,
         createdAt: Date.now()
       };
-      await appendChatMessages(doc.id, [userMsg, aiMsg]);
+      const latest = usePapyrusStore.getState().documents.find((d) => d.id === doc.id);
+      const current = latest?.chats?.find((c) => c.id === chatId);
+      if (!latest || (chat && !current)) return;
+      const id = current?.id ?? crypto.randomUUID();
+      await saveChat(doc.id, {
+        ...current,
+        id,
+        title: current?.title ?? q.slice(0, 65),
+        updatedAt: Date.now(),
+        messages: [...(current?.messages ?? []), userMsg, aiMsg]
+      });
+      setChatId(id);
     } catch (err) {
+      setInput(q);
+      setAbout(about);
       setError(err instanceof Error ? err.message : 'AI request failed.');
     } finally {
       setLoading(false);
@@ -95,17 +117,12 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   };
 
   useEffect(() => {
-    if (initialPrompt && !ranInitialRef.current) {
-      ranInitialRef.current = true;
-      sendQuestion(initialPrompt);
-    }
     if (quote) inputRef.current?.focus();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialPrompt]);
+  }, [quote]);
 
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-  }, [doc.chatHistory?.length, loading]);
+  }, [messages.length, chatId, loading]);
 
   return (
     <div
@@ -124,22 +141,36 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
           <div className="min-w-0">
             <div className="text-[16px] font-semibold flex items-center gap-2" style={{ color: theme.text }}>
               <MessageCircleQuestion size={18} style={{ color: theme.accent }} />
-              <span>Ask</span>
+              <span className="truncate">{history ? 'Chats' : chat?.title || 'Ask'}</span>
             </div>
             <div className="text-[11.5px] truncate mt-0.5" style={{ color: theme.muted }}>
               {scope} · {preset.name}
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            {(doc.chatHistory?.length || 0) > 0 && (
+            {!history && (
               <button
                 type="button"
-                onClick={() => clearChatHistory(doc.id)}
-                className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer"
-                style={{ background: cardBg, color: theme.muted, boxShadow: `inset 0 0 0 1px ${theme.border}` }}
-                title="Clear conversation"
+                disabled={loading}
+                className="p-2"
+                aria-label="Chat history"
+                onClick={() => select()}
+                style={{ color: theme.accent }}
               >
-                <Trash2 size={14} />
+                <History size={17} />
+              </button>
+            )}
+            {(history || chat) && (
+              <button
+                type="button"
+                disabled={loading}
+                className="p-2"
+                aria-label="New chat"
+                onClick={() => select(null)}
+                style={{ color: theme.accent }}
+              >
+                <Plus size={18} />
+                {history && <span className="text-xs">New chat</span>}
               </button>
             )}
             <button
@@ -163,101 +194,151 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
           </div>
         </div>
 
-        {!settings.ai.apiKey && settings.ai.provider !== 'custom' && (
-          <div
-            className="rounded-2xl p-3 mb-3 flex items-center justify-between gap-3 shrink-0"
-            style={{ background: `${theme.accent}14`, border: `1px solid ${theme.accent}40` }}
-          >
-            <div className="text-xs" style={{ color: theme.text }}>
-              Add your <strong>{preset.name}</strong> API key in Settings to ask questions.
+        {history ? (
+          <div className="notebook flex-1 overflow-y-auto no-scrollbar">
+            <div className="segN">
+              <button aria-pressed={!all} onClick={() => setAll(false)}>
+                This {doc.kind === 'article' ? 'article' : doc.kind === 'pdf' ? 'PDF' : 'book'}
+              </button>
+              <button aria-pressed={all} onClick={() => setAll(true)}>
+                All items
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 cursor-pointer"
-              style={{ background: theme.accent, color: '#fff' }}
-            >
-              Add key
-            </button>
+            <label className="findN">
+              <Search size={16} />
+              <input
+                type="search"
+                placeholder="Search chats and messages"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </label>
+            <ChatList
+              documents={all ? documents : [doc]}
+              search={search}
+              onOpen={(d, c) => {
+                if (d.id === doc.id) select(c.id);
+                else {
+                  setReaderIntent({ chatId: c.id });
+                  openDocument(d.id);
+                }
+              }}
+            />
           </div>
-        )}
-
-        <div ref={scrollRef} className="flex-1 overflow-y-auto no-scrollbar space-y-3.5 pb-3">
-          {(doc.chatHistory || []).length === 0 && !loading && (
-            <p className="text-[13px] leading-relaxed pt-2" style={{ color: theme.muted }}>
-              Ask anything about {doc.kind === 'article' ? 'this article' : 'what you have read so far'}. Answers point to the{' '}
-              {doc.kind === 'article' ? 'paragraph' : doc.kind === 'pdf' ? 'page' : 'chapter'} they come from.
-            </p>
-          )}
-          {(doc.chatHistory || []).map((msg) =>
-            msg.role === 'user' ? (
-              <div key={msg.id} className="flex justify-end">
-                <div
-                  className="max-w-[82%] rounded-[18px] rounded-br-[5px] px-3.5 py-2 text-[13.5px] leading-snug whitespace-pre-wrap"
+        ) : (
+          <>
+            {!settings.ai.apiKey && settings.ai.provider !== 'custom' && (
+              <div
+                className="rounded-2xl p-3 mb-3 flex items-center justify-between gap-3 shrink-0"
+                style={{ background: `${theme.accent}14`, border: `1px solid ${theme.accent}40` }}
+              >
+                <div className="text-xs" style={{ color: theme.text }}>
+                  Add your <strong>{preset.name}</strong> API key in Settings to ask questions.
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 cursor-pointer"
                   style={{ background: theme.accent, color: '#fff' }}
                 >
-                  {msg.content}
-                </div>
+                  Add key
+                </button>
               </div>
-            ) : (
-              <div
-                key={msg.id}
-                className="font-display text-[15.5px] leading-[1.62] whitespace-pre-wrap"
-                style={{ color: theme.text, ['--cite' as string]: theme.accent }}
-              >
-                <AnswerText doc={doc} text={msg.content} onCite={onCite} />
-              </div>
-            )
-          )}
-          {loading && (
-            <div className="inline-flex items-center gap-2 text-xs" style={{ color: theme.muted }}>
-              <Loader2 size={14} className="animate-spin" />
-              <span>Thinking…</span>
-            </div>
-          )}
-          {error && (
-            <div className="rounded-xl p-3 text-xs bg-red-500/15 text-red-500 border border-red-500/25">{error}</div>
-          )}
-        </div>
+            )}
 
-        {about && (
-          <div
-            className="flex items-start gap-2 rounded-2xl px-3 py-2 mb-2 text-[12px] shrink-0"
-            style={{ background: `${theme.accent}12`, color: theme.text }}
-          >
-            <span className="flex-1 line-clamp-2 italic font-display">“{about}”</span>
-            <button type="button" aria-label="Remove passage" onClick={() => setAbout(undefined)} style={{ color: theme.muted }}>
-              <X size={14} />
-            </button>
-          </div>
+            <div ref={scrollRef} className="flex-1 overflow-y-auto no-scrollbar space-y-3.5 pb-3">
+              {messages.length === 0 && !loading && (
+                <p className="text-[13px] leading-relaxed pt-2" style={{ color: theme.muted }}>
+                  Ask anything about {doc.kind === 'article' ? 'this article' : 'what you have read so far'}. Answers
+                  point to the {doc.kind === 'article' ? 'paragraph' : doc.kind === 'pdf' ? 'page' : 'chapter'} they
+                  come from.
+                </p>
+              )}
+              {messages.map((msg) =>
+                msg.role === 'user' ? (
+                  <div key={msg.id} className="flex justify-end">
+                    <div
+                      className="max-w-[82%] rounded-[18px] rounded-br-[5px] px-3.5 py-2 text-[13.5px] leading-snug whitespace-pre-wrap"
+                      style={{ background: theme.accent, color: '#fff' }}
+                    >
+                      {msg.content}
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    key={msg.id}
+                    className="font-display text-[15.5px] leading-[1.62] whitespace-pre-wrap"
+                    style={{ color: theme.text, ['--cite' as string]: theme.accent }}
+                  >
+                    <AnswerText doc={doc} text={msg.content} onCite={onCite} />
+                  </div>
+                )
+              )}
+              {loading && (
+                <div className="inline-flex items-center gap-2 text-xs" style={{ color: theme.muted }}>
+                  <Loader2 size={14} className="animate-spin" />
+                  <span>Thinking…</span>
+                </div>
+              )}
+              {error && (
+                <div className="rounded-xl p-3 text-xs bg-red-500/15 text-red-500 border border-red-500/25">
+                  {error}
+                </div>
+              )}
+            </div>
+
+            {about && (
+              <div
+                className="flex items-start gap-2 rounded-2xl px-3 py-2 mb-2 text-[12px] shrink-0"
+                style={{ background: `${theme.accent}12`, color: theme.text }}
+              >
+                <span className="flex-1 line-clamp-2 italic font-display">“{about}”</span>
+                <button
+                  type="button"
+                  aria-label="Remove passage"
+                  onClick={() => setAbout(undefined)}
+                  style={{ color: theme.muted }}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            )}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                sendQuestion(input);
+              }}
+              className="flex items-center gap-2 pt-1 pb-1 shrink-0 rounded-full pl-4 pr-1.5 py-1.5"
+              style={{ background: cardBg, boxShadow: `inset 0 0 0 1px ${theme.border}` }}
+            >
+              <input
+                disabled={loading}
+                ref={inputRef}
+                type="text"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                placeholder={
+                  about
+                    ? 'Ask about this passage…'
+                    : doc.kind === 'article'
+                      ? 'Ask about this article…'
+                      : 'Ask about this book…'
+                }
+                className="flex-1 bg-transparent py-1.5 text-[14px] outline-none"
+                style={{ color: theme.text }}
+              />
+              <button
+                type="submit"
+                disabled={loading || !input.trim()}
+                className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer disabled:opacity-40 shrink-0"
+                style={{ background: theme.accent, color: '#fff' }}
+                aria-label="Send question"
+              >
+                <ArrowUp size={17} />
+              </button>
+            </form>
+          </>
         )}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            sendQuestion(input);
-          }}
-          className="flex items-center gap-2 pt-1 pb-1 shrink-0 rounded-full pl-4 pr-1.5 py-1.5"
-          style={{ background: cardBg, boxShadow: `inset 0 0 0 1px ${theme.border}` }}
-        >
-          <input
-            ref={inputRef}
-            type="text"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder={about ? 'Ask about this passage…' : doc.kind === 'article' ? 'Ask about this article…' : 'Ask about this book…'}
-            className="flex-1 bg-transparent py-1.5 text-[14px] outline-none"
-            style={{ color: theme.text }}
-          />
-          <button
-            type="submit"
-            disabled={loading || !input.trim()}
-            className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer disabled:opacity-40 shrink-0"
-            style={{ background: theme.accent, color: '#fff' }}
-            aria-label="Send question"
-          >
-            <ArrowUp size={17} />
-          </button>
-        </form>
       </div>
     </div>
   );

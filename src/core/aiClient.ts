@@ -151,15 +151,12 @@ export function buildDocumentContext(doc: PapyrusDocument, budget = 26000): stri
     sections.unshift(piece);
     used += piece.length;
   }
-  parts.push(
-    `--- TEXT UP TO THE READER'S POSITION (${citationLabel(doc, current)}) ---`,
-    sections.join('\n\n')
-  );
+  parts.push(`--- TEXT UP TO THE READER'S POSITION (${citationLabel(doc, current)}) ---`, sections.join('\n\n'));
   return parts.join('\n\n');
 }
 
 const CITE_RULE =
-  'When you rely on a passage, cite it with the bracketed label from the text, e.g. [Ch. 3], [p. 12] or [¶4]. Never discuss events past the reader\'s position.';
+  "When you rely on a passage, cite it with the bracketed label from the text, e.g. [Ch. 3], [p. 12] or [¶4]. Never discuss events past the reader's position.";
 
 async function callLlm(
   config: AiConfig,
@@ -196,7 +193,8 @@ async function callLlm(
       throw new Error(`Anthropic error (${res.status}): ${errText.slice(0, 180) || res.statusText}`);
     }
     const data = await res.json();
-    return data?.content?.[0]?.text?.trim() || 'No response received.';
+    const content = data?.content?.find((p: { type: string }) => p.type === 'text')?.text;
+    return responseText(content);
   }
 
   // OpenAI-compatible Chat Completions (OpenRouter, Gemini, Groq, OpenAI, Custom)
@@ -233,14 +231,51 @@ async function callLlm(
 
   const data = await res.json();
   const content = data?.choices?.[0]?.message?.content;
-  if (!content) throw new Error('Provider returned an empty response.');
-  return String(content).trim();
+  return responseText(content);
 }
 
-export async function generateDocumentSummary(
-  doc: PapyrusDocument,
-  config: AiConfig
-): Promise<AiSummary> {
+function responseText(value: unknown): string {
+  const text = Array.isArray(value)
+    ? value
+        .map((part) => part?.text)
+        .filter(Boolean)
+        .join('\n')
+    : value;
+  if (typeof text !== 'string' || !text.trim()) throw new Error('The AI returned an empty response. Try again.');
+  return text.trim();
+}
+
+function summaryParts(raw: string, main: 'tldr' | 'story', list: 'bullets' | 'recent') {
+  const cleaned = raw
+    .replace(/^\x60{3}(?:json)?\s*/i, '')
+    .replace(/\x60{3}$/, '')
+    .trim();
+  if (cleaned.startsWith('{') || cleaned.startsWith('[')) {
+    let parsed;
+    try {
+      parsed = JSON.parse(cleaned);
+    } catch {
+      throw new Error('The AI returned an incomplete summary. Try again.');
+    }
+    const points: unknown[] = Array.isArray(parsed?.[list]) ? parsed[list] : [];
+    return {
+      text: responseText(parsed?.[main]),
+      points: points.filter((p): p is string => typeof p === 'string' && !!p.trim()).slice(0, main === 'story' ? 3 : 5)
+    };
+  }
+  // Some providers ignore the JSON request and respond in plain text.
+  const lines = cleaned
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const start = lines.findIndex((l, i) => i > 0 && /^(?:[-*•]|\d+[.)])\s/.test(l));
+  return {
+    text: responseText(lines.slice(0, start < 0 ? lines.length : start).join(' ')),
+    points: start < 0 ? [] : lines.slice(start, start + 5).map((l) => l.replace(/^(?:[-*•]|\d+[.)])\s+/, ''))
+  };
+}
+
+export async function generateDocumentSummary(doc: PapyrusDocument, config: AiConfig): Promise<AiSummary> {
   const context = buildDocumentContext(doc);
   const systemPrompt =
     'You are Papyrus, a concise, sharp reading companion. Summarize the provided text clearly. Return STRICT JSON only with keys "tldr" (1–2 crisp sentences) and "bullets" (array of 3–5 concise takeaway strings). No markdown fences.';
@@ -249,27 +284,7 @@ export async function generateDocumentSummary(
     { role: 'user', content: `Summarize this document:\n\n${context}` }
   ]);
 
-  let tldr = raw;
-  let bullets: string[] = [];
-
-  try {
-    const cleaned = raw.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-    const parsed = JSON.parse(cleaned);
-    if (typeof parsed.tldr === 'string') tldr = parsed.tldr;
-    if (Array.isArray(parsed.bullets)) {
-      bullets = parsed.bullets.map((b: unknown) => String(b)).filter(Boolean);
-    }
-  } catch {
-    // Graceful fallback if model replies in plain markdown
-    const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
-    tldr = lines[0]?.replace(/^[-*•]\s*/, '') || raw;
-    bullets = lines
-      .slice(1)
-      .filter((l) => /^[-*•\d]/.test(l))
-      .map((l) => l.replace(/^[-*•\d.)]+\s*/, ''))
-      .slice(0, 5);
-  }
-
+  const { text: tldr, points: bullets } = summaryParts(raw, 'tldr', 'bullets');
   return {
     tldr,
     bullets,
@@ -323,17 +338,7 @@ export async function generateRecap(doc: PapyrusDocument, config: AiConfig): Pro
       'Return STRICT JSON only, no markdown fences, with keys "story" (2–4 sentences: the essentials so far) and "recent" (2–3 short strings: what happened just before the reader stopped). Never reveal or guess anything that comes later.',
     [{ role: 'user', content: `Recap my reading so far:\n\n${context}` }]
   );
-  let story = raw;
-  let recent: string[] = [];
-  try {
-    const parsed = JSON.parse(raw.replace(/^```json\s*/i, '').replace(/```$/i, '').trim());
-    if (typeof parsed.story === 'string') story = parsed.story;
-    if (Array.isArray(parsed.recent)) recent = parsed.recent.map((b: unknown) => String(b)).filter(Boolean).slice(0, 3);
-  } catch {
-    const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
-    story = lines[0] || raw;
-    recent = lines.slice(1).map((l) => l.replace(/^[-*•\d.)]+\s*/, '')).slice(0, 3);
-  }
+  const { text: story, points: recent } = summaryParts(raw, 'story', 'recent');
   return { upTo: recapKey(doc), story, recent, modelUsed: modelLabel(config), createdAt: Date.now() };
 }
 
@@ -344,8 +349,6 @@ export async function explainPassage(doc: PapyrusDocument, passage: string, conf
     config,
     'You are Papyrus, a reading companion. Explain the quoted passage in plain language in 2–3 sentences: what it means and why it matters here. No preamble, no headings. ' +
       "Never reveal anything past the reader's position.",
-    [
-      { role: 'user', content: `Context:\n${context}\n\nExplain this passage:\n"${passage.slice(0, 1200)}"` }
-    ]
+    [{ role: 'user', content: `Context:\n${context}\n\nExplain this passage:\n"${passage.slice(0, 1200)}"` }]
   );
 }

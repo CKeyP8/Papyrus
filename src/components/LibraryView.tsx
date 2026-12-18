@@ -5,7 +5,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
-  Download,
   FileText,
   Folder,
   Heart,
@@ -28,6 +27,7 @@ import { speechEngine } from '../platform/speech';
 import { PLATFORM_META, PlatformGlyph, SmartBookCover } from './PlatformLogo';
 
 import { useShelves } from '../core/shelves';
+import { Notebook } from './Notebook';
 import { ShelfItem } from './Collections';
 
 interface LibraryViewProps {
@@ -37,14 +37,12 @@ interface LibraryViewProps {
 export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
   const {
     documents,
-    highlights,
     settings,
     libraryTab,
     libraryFilter,
     setLibraryTab,
     setLibraryFilter,
     openDocument,
-    deleteHighlight,
     updateSettings,
     updateAiSettings,
     showToast
@@ -144,20 +142,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
       setLibraryFilter('all');
     }
   }, [libraryFilter, availablePlatforms, allArticles.length, setLibraryFilter]);
-
-  const exportHighlightsMarkdown = () => {
-    if (highlights.length === 0) return;
-    const md = highlights
-      .map((hl) => {
-        const doc = documents.find((d) => d.id === hl.docId);
-        return `### ${doc ? doc.title : 'Saved Highlight'}\n> ${hl.text}${hl.note ? `\n\n**Note:** ${hl.note}` : ''}\n`;
-      })
-      .join('\n---\n\n');
-    navigator.clipboard?.writeText(md).then(
-      () => showToast('Copied highlights as Markdown'),
-      () => showToast('Could not access clipboard')
-    );
-  };
 
   const shortcutUrlTemplate =
     typeof window !== 'undefined'
@@ -714,110 +698,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
           {/* =============================================================== */}
           {/* TAB 3: UNIFIED NOTEBOOK (HIGHLIGHTS & NOTES)                    */}
           {/* =============================================================== */}
-          {libraryTab === 'notebook' && (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between gap-2 pt-2">
-                <h1 className="font-display text-[34px] font-semibold tracking-tight leading-none" style={{ color: fg }}>
-                  Notebook
-                </h1>
-                <div className="flex items-center gap-2 shrink-0">
-                  {highlights.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={exportHighlightsMarkdown}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-semibold cursor-pointer"
-                      style={{ background: card, color: accent, border: `1px solid ${border}` }}
-                    >
-                      <Download size={13} />
-                      <span>Copy Markdown</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={openSettings}
-                    aria-label="Settings"
-                    title="Settings"
-                    className="w-10 h-10 rounded-full grid place-items-center cursor-pointer active:scale-95 transition shrink-0"
-                    style={{ background: card, color: fg, boxShadow: `inset 0 0 0 1px ${border}` }}
-                  >
-                    <Settings size={18} />
-                  </button>
-                </div>
-              </div>
-
-              {highlights.length === 0 ? (
-                <div
-                  className="rounded-2xl p-6 text-center text-xs leading-relaxed"
-                  style={{ background: card, color: muted, border: `1px solid ${border}` }}
-                >
-                  No highlights yet. Tap any paragraph inside an EPUB, PDF, or saved article to highlight it
-                  or jot down a note.
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {highlights.map((hl) => {
-                    const doc = documents.find((d) => d.id === hl.docId);
-                    const meta = doc ? PLATFORM_META[doc.platform] : PLATFORM_META.web;
-                    const dotColor = {
-                      yellow: '#FFD60A',
-                      green: '#34C759',
-                      blue: '#0A84FF',
-                      pink: '#FF375F'
-                    }[hl.color];
-
-                    return (
-                      <div
-                        key={hl.id}
-                        onClick={() => doc && openDocument(doc.id)}
-                        className="rounded-2xl p-4 cursor-pointer transition active:scale-[0.99]"
-                        style={{ background: card, border: `1px solid ${border}` }}
-                      >
-                        <div className="flex items-center justify-between gap-2 mb-2">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span
-                              className="w-2.5 h-2.5 rounded-full shrink-0"
-                              style={{ background: dotColor }}
-                            />
-                            <span
-                              className="w-4 h-4 rounded-full inline-flex items-center justify-center shrink-0"
-                              style={{ background: meta.badgeBg }}
-                            >
-                              <PlatformGlyph platform={meta.id} size={9} color="#fff" />
-                            </span>
-                            <span className="text-xs font-semibold truncate" style={{ color: fg }}>
-                              {doc ? doc.title : 'Removed item'}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              deleteHighlight(hl.id);
-                            }}
-                            className="text-[11px] px-1.5 py-0.5 rounded cursor-pointer"
-                            style={{ color: '#FF3B30' }}
-                          >
-                            Delete
-                          </button>
-                        </div>
-                        <p className="font-ios-serif text-[13.5px] leading-relaxed" style={{ color: fg }}>
-                          “{hl.text}”
-                        </p>
-                        {hl.note && (
-                          <div
-                            className="mt-2.5 pt-2 text-xs"
-                            style={{ borderTop: `1px solid ${border}`, color: accent }}
-                          >
-                            Note: {hl.note}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
+          {libraryTab === 'notebook' && <Notebook/>}
 
           {/* =============================================================== */}
           {/* TAB 3: SETTINGS (MULTI-PROVIDER AI, VOICES, WORKER & SHORTCUT)  */}

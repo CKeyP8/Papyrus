@@ -1,3 +1,4 @@
+import './jacket.css';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { usePapyrusStore } from '../core/store';
 import type { PapyrusDocument, PlatformSource } from '../core/types';
@@ -204,14 +205,21 @@ export const SmartBookCover: React.FC<{
   const showBlurredBackdrop = Boolean(showOriginal && isArticle && useContain && loaded && !doc.coverTone);
   const palette = coverPalette(doc.title);
   const background = doc.coverTone || palette.bg;
-  const shape = wide ? 'aspect-video rounded-[14px]' : `aspect-[2/3] ${compact ? 'rounded-[4px]' : 'rounded-[5px_9px_9px_5px]'}`;
+  const shape = wide
+    ? 'aspect-video rounded-[14px]'
+    : `aspect-[2/3] ${compact ? 'rounded-[4px]' : 'rounded-[5px_9px_9px_5px]'}`;
   const isIconWordmark = doc.platform === 'x';
   const badge = (
     <span
       className={`cover-badge absolute left-2 top-2 z-10 inline-flex items-center justify-center gap-1 rounded-full text-[10px] font-semibold font-ui ${
         isIconWordmark ? 'w-[22px] h-[22px] p-0' : 'px-2 py-[3px]'
       }`}
-      style={{ background: 'rgba(0,0,0,.5)', color: '#fff', backdropFilter: 'blur(10px)', WebkitBackdropFilter: 'blur(10px)' }}
+      style={{
+        background: 'rgba(0,0,0,.5)',
+        color: '#fff',
+        backdropFilter: 'blur(10px)',
+        WebkitBackdropFilter: 'blur(10px)'
+      }}
       aria-label={isIconWordmark ? meta.label : undefined}
       title={meta.label}
     >
@@ -219,6 +227,35 @@ export const SmartBookCover: React.FC<{
       {!isIconWordmark && meta.label}
     </span>
   );
+
+  if (isArticle && !wide && (!showOriginal || ratio === null || ratio > 1.15)) {
+    return (
+      <div
+        className={'book-cover jacket ' + (compact ? 'mini ' : '') + (showOriginal ? '' : 'pattern')}
+        style={{ backgroundColor: doc.jacketColor || '#e5e9ed', color: '#1d3043' }}
+      >
+        {!showOriginal && <GenerativeCover seed={doc.title} />}
+        <div className="stripe">
+          <PlatformGlyph platform={doc.platform} size={compact ? 11 : 13} color="currentColor" />
+          {!isIconWordmark && <span>{meta.label}</span>}
+        </div>
+        {showOriginal && active && (
+          <img
+            key={active.src + active.referrerPolicy}
+            className="shot"
+            alt=""
+            referrerPolicy={active.referrerPolicy}
+            src={active.src}
+            ref={imgRef}
+            onLoad={onLoad}
+            onError={onError}
+          />
+        )}
+        <div className="jtitle">{doc.title}</div>
+        <div className="jauthor">{doc.author}</div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -252,7 +289,10 @@ export const SmartBookCover: React.FC<{
       )}
       {!compact && (wide || isArticle) && badge}
       {!compact && !showOriginal && !wide && (
-        <div className="absolute inset-0 z-[5] flex flex-col justify-between p-2.5 pl-3.5" style={{ color: palette.fg }}>
+        <div
+          className="absolute inset-0 z-[5] flex flex-col justify-between p-2.5 pl-3.5"
+          style={{ color: palette.fg }}
+        >
           <span className="text-[8.5px] font-semibold uppercase tracking-[.14em] opacity-75 font-ui">
             {isArticle ? '' : meta.label}
           </span>

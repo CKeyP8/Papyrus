@@ -9,10 +9,7 @@ const useWebkit = process.env.BROWSER === 'webkit';
 async function sampleBook() {
   const zip = new JSZip();
   zip.file('mimetype', 'application/epub+zip');
-  zip.file(
-    'META-INF/container.xml',
-    '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>'
-  );
+  zip.file('META-INF/container.xml', '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>');
   zip.file(
     'book.opf',
     `<package>
@@ -22,10 +19,7 @@ async function sampleBook() {
   </package>`
   );
   const line = 'The lighthouse was still burning when I stepped out onto the quay. ';
-  const paragraphs = Array.from(
-    { length: 30 },
-    (_, i) => `<p>Passage ${i}. ${line.repeat(i === 3 ? 80 : 5)}</p>`
-  );
+  const paragraphs = Array.from({ length: 30 }, (_, i) => `<p>Passage ${i}. ${line.repeat(i === 3 ? 80 : 5)}</p>`);
   zip.file('a.html', '<body><h1>The crossing</h1>' + paragraphs.join('') + '</body>');
   zip.file('b.html', '<body><h1>The headland</h1><p>' + line.repeat(30) + '</p></body>');
   return {
@@ -81,8 +75,7 @@ async function reader(t) {
   await page.evaluate(async () => {
     await navigator.serviceWorker.ready;
   });
-  const button = (name) =>
-    page.getByRole('button', typeof name === 'string' ? { name, exact: true } : { name });
+  const button = (name) => page.getByRole('button', typeof name === 'string' ? { name, exact: true } : { name });
   const click = (name) => button(name).click();
   const view = page.locator('.text-viewport');
   const slider = page.locator('.reading-progress');
@@ -115,19 +108,28 @@ async function reader(t) {
     });
   /** Whether a character is fully inside the reading area. */
   const shows = (c, partial = false) =>
-    view.evaluate((el, [c, partial]) => {
-      const text = el.querySelector(
-        `[data-chapter="${c.chapter}"] [data-paragraph="${c.paragraph}"] [data-text]`
-      )?.firstChild;
-      if (!text) return false;
-      const range = document.createRange();
-      range.setStart(text, c.offset);
-      range.setEnd(text, c.offset + 1);
-      const r = range.getClientRects()[0];
-      const box = el.getBoundingClientRect();
-      if (partial) return !!r && r.bottom > box.top && r.top < box.bottom;
-      return !!r && r.left >= box.left - 1 && r.right <= box.right + 1 && r.top >= box.top - 1 && r.bottom <= box.bottom + 1;
-    }, [c, partial]);
+    view.evaluate(
+      (el, [c, partial]) => {
+        const text = el.querySelector(
+          `[data-chapter="${c.chapter}"] [data-paragraph="${c.paragraph}"] [data-text]`
+        )?.firstChild;
+        if (!text) return false;
+        const range = document.createRange();
+        range.setStart(text, c.offset);
+        range.setEnd(text, c.offset + 1);
+        const r = range.getClientRects()[0];
+        const box = el.getBoundingClientRect();
+        if (partial) return !!r && r.bottom > box.top && r.top < box.bottom;
+        return (
+          !!r &&
+          r.left >= box.left - 1 &&
+          r.right <= box.right + 1 &&
+          r.top >= box.top - 1 &&
+          r.bottom <= box.bottom + 1
+        );
+      },
+      [c, partial]
+    );
   async function swipe(from, to, dy = 0) {
     await page.evaluate(
       ([from, to, dy]) => {
@@ -155,7 +157,22 @@ async function reader(t) {
     await page.locator('input[type=file]').setInputFiles(book);
     await page.locator('.text-viewport, [data-pdf-page]').first().waitFor();
   }
-  return { page, view, slider, position, button, click, scrollTop, settle, caret, shows, swipe, contents, upload, errors };
+  return {
+    page,
+    view,
+    slider,
+    position,
+    button,
+    click,
+    scrollTop,
+    settle,
+    caret,
+    shows,
+    swipe,
+    contents,
+    upload,
+    errors
+  };
 }
 
 test('pages across chapters, touch, offline resume and exact format round trips', async (t) => {
@@ -284,11 +301,18 @@ async function longBook(chapters = 40) {
     zip.file(
       id + '.html',
       `<body><h1>Tide ${i + 1}</h1>` +
-        Array.from({ length: 6 + (i % 5) * 3 }, (_, k) => `<p>Tide ${i + 1}.${k}. ${line.repeat(2 + ((i + k) % 4))}</p>`).join('') +
+        Array.from(
+          { length: 6 + (i % 5) * 3 },
+          (_, k) => `<p>Tide ${i + 1}.${k}. ${line.repeat(2 + ((i + k) % 4))}</p>`
+        ).join('') +
         '</body>'
     )
   );
-  return { name: 'tides.epub', mimeType: 'application/epub+zip', buffer: await zip.generateAsync({ type: 'nodebuffer' }) };
+  return {
+    name: 'tides.epub',
+    mimeType: 'application/epub+zip',
+    buffer: await zip.generateAsync({ type: 'nodebuffer' })
+  };
 }
 
 test('long book: page numbers become exact and run continuously across chapters', async (t) => {
@@ -413,11 +437,7 @@ async function splitBook(v) {
           sections
             .map(
               ([t, u]) =>
-                '<navPoint><navLabel><text>' +
-                t +
-                '</text></navLabel><content src="../' +
-                u +
-                '"/></navPoint>'
+                '<navPoint><navLabel><text>' + t + '</text></navLabel><content src="../' + u + '"/></navPoint>'
             )
             .join('') +
           '</navMap></ncx>'
@@ -519,7 +539,10 @@ test('collections, favourites, changing an article format and organising a book 
   await click('Switch to pages');
   assert.ok((await position()).page > 1);
   await click('Library');
-  await click('Organise ' + article);
+  // This article is on both Latest articles and All items.
+  await button('Organise ' + article)
+    .last()
+    .click();
   await choose('Weekend');
   await click('New collection');
   await name.fill(' Weekend ');
@@ -528,40 +551,277 @@ test('collections, favourites, changing an article format and organising a book 
   await click('Save');
   await click('Done');
   await page.reload();
-  await click(/^Favourites/);
-  await button('All (1)').waitFor();
+  await click('Collections');
+  await page.getByText('Favourites', { exact: true }).click();
+  await page.getByRole('heading', { name: 'Favourites' }).waitFor();
   assert.equal(await button('Read ' + article).count(), 0);
   assert.equal(await button(favourite).getAttribute('aria-pressed'), 'true');
   await click('Read ' + book);
   await settle();
   assert.deepEqual(await here(), coords);
   await click('Library');
-  await click(/^Collections/);
-  await choose('Weekend');
-  await button('All (2)').waitFor();
+  await page.getByText('Weekend', { exact: true }).click();
+  await page.getByText('2 items', { exact: true }).waitFor();
   await click('Read ' + article);
   await click('Switch to long scroll');
   assert.equal(await scrollTop(), 1155);
   await click('Library');
-  await click(/^Collections/);
   await click('Edit Walking');
   await name.fill('Short reads');
   await click('Save');
-  await choose('Short reads');
-  await button('All (1)').waitFor();
-  await click(/^Collections/);
+  await page.getByText('Short reads', { exact: true }).click();
+  await page.getByText('1 item', { exact: true }).waitFor();
+  await button('Collections').last().click();
   await click('Edit Short reads');
   await click('Delete collection');
   await click('Confirm deletion');
-  await click('Done');
+  await click('Library');
   await button('All (2)').waitFor();
   await click('Organise ' + book);
   await click('Remove from library');
   await click('Confirm removal from library');
   await button('All (1)').waitFor();
   await page.reload();
-  await button('Favourites 0').waitFor();
-  await click(/^Collections/);
-  await button('Weekend 1').waitFor();
+  await click('Collections');
+  await page.getByText('0 saved items', { exact: true }).waitFor();
+  await button(/Weekend 1 item/).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+async function inDb(page, run) {
+  await page.evaluate(async (code) => {
+    const db = await new Promise((resolve) => {
+      const r = indexedDB.open('papyrus-reader-db');
+      r.onsuccess = () => resolve(r.result);
+    });
+    const tx = db.transaction(['documents', 'meta', 'highlights'], 'readwrite');
+    const docs = tx.objectStore('documents');
+    const all = docs.getAll();
+    await new Promise((resolve, reject) => {
+      all.onsuccess = () => {
+        const d = all.result[0];
+        if (code === 'legacy') {
+          d.chatHistory = [
+            { id: 'a', role: 'user', content: 'Earlier question', createdAt: 100 },
+            { id: 'b', role: 'assistant', content: 'Earlier answer', createdAt: 101 }
+          ];
+          d.summary = { tldr: ' ', bullets: [] };
+          tx.objectStore('highlights').put({
+            id: 'h',
+            docId: d.id,
+            chapterIdx: 0,
+            pageIdx: 0,
+            paraId: d.chapters[0].paragraphs[5].id,
+            text: 'A passage',
+            color: 'yellow',
+            note: '',
+            createdAt: Date.now()
+          });
+          docs.put(d);
+          tx.objectStore('meta').put({
+            key: 'settings',
+            data: { ai: { provider: 'custom', customBaseUrl: 'https://provider.test/ask' } }
+          });
+        } else {
+          d.hasOriginalCover = false;
+          delete d.coverImage;
+          docs.put(d);
+        }
+      };
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+  }, run);
+}
+
+test('wide jacket, offline cover, missing cover recovery and stable reader controls', async (t) => {
+  const { page, button, click, view, settle, position, errors } = await reader(t);
+  // Mock fetch inside the page. WebKit's service worker can bypass Playwright routes.
+  await page.addInitScript(() => {
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      const url = String(input);
+      if (url.startsWith('https://api.microlink.io/'))
+        return Response.json({ data: { image: { url: 'https://media.test/broken.jpg' } } });
+      if (url.startsWith('https://r.jina.ai/'))
+        return Response.json({
+          data: {
+            title: 'An article',
+            content: 'A paragraph that fills up the reading screen with some words.\n\n'.repeat(70),
+            images: { hero: 'https://media.test/good.jpg' }
+          }
+        });
+      if (!url.startsWith('https://media.test/')) return nativeFetch(input, options);
+      if (url.endsWith('broken.jpg'))
+        return new Response('invalid image', { headers: { 'Content-Type': 'image/jpeg' } });
+      sessionStorage.good = String(Number(sessionStorage.good || 0) + 1);
+      return new Response(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#be866e"/></svg>',
+        { headers: { 'Content-Type': 'image/svg+xml' } }
+      );
+    };
+  });
+  const attempts = () => page.evaluate(() => Number(sessionStorage.good));
+  await page.goto(page.url() + '?add=https://example.test/story');
+  await view.waitFor();
+  await view.evaluate((el) => (el.scrollTop = 920));
+  await settle();
+  for (const mode of ['scroll', 'paged']) {
+    if (mode === 'paged') {
+      await click('Switch to pages');
+      await settle();
+    }
+    const geometry = () =>
+      view.evaluate((el) => [
+        el.clientHeight,
+        el.scrollTop,
+        el.firstElementChild.style.transform,
+        el.querySelector('[data-paragraph="8"]').getBoundingClientRect().top
+      ]);
+    const before = await geometry(),
+      at = await position();
+    for (let n = 0; n < 2; n++) {
+      await page.mouse.click(195, 390);
+      await settle();
+      assert.equal(await page.locator('.chrome-hidden').count(), n === 0 ? 1 : 0);
+      assert.deepEqual(await geometry(), before);
+      assert.deepEqual(await position(), at);
+    }
+  }
+  await click('Library');
+  const cover = page.locator('.shelf-item .jacket img.shot');
+  await cover.waitFor();
+  assert.equal(await page.locator('.is-wide').count(), 1);
+  assert.equal(await attempts(), 1);
+  assert.ok(
+    await cover.evaluate(
+      (el) =>
+        el.src.startsWith('data:image/') &&
+        Math.abs(el.width / el.height - 16 / 9) < 0.03 &&
+        getComputedStyle(el).objectFit === 'contain'
+    )
+  );
+  await page.context().setOffline(true);
+  await page.reload();
+  await cover.waitFor();
+  assert.equal(await attempts(), 1);
+  await page.context().setOffline(false);
+  await inDb(page, 'clear cover');
+  await page.reload();
+  await click('Find cover');
+  await cover.waitFor();
+  assert.equal(await attempts(), 2);
+  await button('Read An article').last().click();
+  await button('Switch to long scroll').waitFor();
+  assert.ok((await position()).page > 1);
+  assert.deepEqual(errors, []);
+});
+
+test('summary retry and cache, independent notes, highlights and threads survive reload', async (t) => {
+  const { page, click, button, view, errors } = await reader(t);
+  await click('Add');
+  await click('Paste Text');
+  await page.getByPlaceholder('Title (optional)').fill('The coast');
+  await page
+    .locator('textarea')
+    .fill('First light over the bay. The ferry whistled as it left the pier.\n\n'.repeat(32));
+  await click('Save to Library');
+  await view.waitFor();
+  await click('Library');
+  await inDb(page, 'legacy');
+  await page.addInitScript(() => {
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      if (String(input) !== 'https://provider.test/ask') return nativeFetch(input, options);
+      const messages = JSON.parse(options.body).messages;
+      let content;
+      if (messages[0].content.includes('Summarize')) {
+        sessionStorage.summaries = String(Number(sessionStorage.summaries || 0) + 1);
+        content =
+          sessionStorage.summaries === '1'
+            ? '   '
+            : JSON.stringify({ tldr: 'Ferry at dawn', bullets: ['First light'] });
+      } else {
+        sessionStorage.chats = JSON.stringify([...JSON.parse(sessionStorage.chats || '[]'), messages]);
+        content = 'Fresh answer [¶6]';
+      }
+      return Response.json({ choices: [{ message: { content } }] });
+    };
+  });
+  const summaries = () => page.evaluate(() => Number(sessionStorage.summaries));
+  await page.reload();
+  await click('Summary');
+  await page.getByRole('alert').filter({ hasText: 'empty response' }).waitFor();
+  await click('Try again');
+  const summary = page.getByRole('dialog', { name: 'Summary' });
+  await summary.getByText('Ferry at dawn').waitFor();
+  await click('Close summary');
+  await button('Summary').last().click();
+  await summary.getByText('Ferry at dawn').waitFor();
+  await click('Keep reading');
+  await page.locator('[data-hero]').getByText('Summary', { exact: true }).click();
+  await summary.getByText('Ferry at dawn').waitFor();
+  await click('Keep reading');
+  assert.equal(await summaries(), 2);
+  await click('Library');
+  await click('Notebook');
+  await click('New note');
+  await page.getByLabel('Title', { exact: true }).fill('A thought');
+  await page.locator('textarea').fill('Personal observations');
+  await click('Save note');
+  await page.getByText('Personal observations').waitFor();
+  await click('Highlights');
+  await click('Add note');
+  await page.locator('textarea').fill('Referenced thought');
+  await click('Save note');
+  await click('Notes');
+  await page.getByText('Referenced thought').waitFor();
+  await click('Open ¶6');
+  await view.waitFor();
+  await click('Library');
+  await click('Chats');
+  await page.getByText('Earlier question', { exact: true }).click();
+  await page.getByText('Earlier answer').waitFor();
+  const ask = page.getByPlaceholder('Ask about this article…');
+  await ask.fill('Continue the discussion');
+  await ask.press('Enter');
+  await button('Open ¶6').waitFor();
+  await click('New chat');
+  await ask.fill('A separate question');
+  await ask.press('Enter');
+  await button('Open ¶6').waitFor();
+  const chats = await page.evaluate(() => JSON.parse(sessionStorage.chats));
+  assert.equal(chats.length, 2);
+  assert.ok(JSON.stringify(chats[0]).includes('Earlier answer'));
+  assert.ok(!JSON.stringify(chats[1]).includes('Earlier answer'));
+  assert.ok(!JSON.stringify(chats).includes('Personal observations'));
+  await click('Close Ask');
+  await click('Library');
+  await click('Options for A separate question');
+  await click('Rename chat');
+  await page.getByLabel('Chat name').fill('Dawn');
+  await click('Save');
+  await click('Options for Dawn');
+  await click('Pin chat');
+  await page.getByText('Pinned', { exact: true }).waitFor();
+  await page.reload();
+  await click('Summary');
+  await summary.getByText('Ferry at dawn').waitFor();
+  await click('Keep reading');
+  assert.equal(await summaries(), 2);
+  await click('Library');
+  await click('Notebook');
+  await page.getByText('Personal observations').waitFor();
+  await page.getByText('Referenced thought').waitFor();
+  await click('Chats');
+  await page.getByPlaceholder('Search chats and messages').fill('separate question');
+  await page.getByText('Dawn', { exact: true }).waitFor();
+  await click('Options for Dawn');
+  await click('Delete chat');
+  await click('Confirm deletion');
+  await page.getByText('No matching chats.').waitFor();
+  await page.getByPlaceholder('Search chats and messages').fill('');
+  await page.getByText('Earlier question', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
 });

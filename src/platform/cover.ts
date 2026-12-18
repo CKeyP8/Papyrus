@@ -109,14 +109,31 @@ function encodeCanvas(canvas: HTMLCanvasElement): string | null {
 // Decode once when saving. A single static frame and a matching background
 // are reused by the library and reader, even offline.
 export async function prepareCover(doc: PapyrusDocument, workerUrl?: string) {
-  if (!doc.coverImage || !doc.hasOriginalCover) return;
-  const src = sanitizeCoverUrl(doc.coverImage);
-  if (!src) {
-    doc.coverImage = undefined;
-    doc.hasOriginalCover = false;
+  if (doc.kind !== 'article') {
+    if (doc.hasOriginalCover && doc.coverImage) await prepareImage(doc, doc.coverImage, workerUrl, 8000);
     return;
   }
-  doc.coverImage = src;
+  const choices = [
+    doc.coverImage,
+    ...(doc.coverCandidates || []),
+    ...doc.chapters.flatMap((ch) => ch.paragraphs.map((p) => p.imageUrl))
+  ];
+  delete doc.coverCandidates;
+  doc.hasOriginalCover = false;
+  doc.coverImage = undefined;
+  const urls = choices.map(sanitizeCoverUrl).filter((url): url is string => !!url);
+  const deadline = Date.now() + 14000;
+  for (const src of [...new Set(urls)].slice(0, 6)) {
+    const timeout = Math.min(3500, deadline - Date.now());
+    if (timeout <= 0) break;
+    if (await prepareImage(doc, src, workerUrl, timeout)) {
+      doc.hasOriginalCover = true;
+      return;
+    }
+  }
+}
+
+async function prepareImage(doc: PapyrusDocument, src: string, workerUrl: string | undefined, timeout: number) {
   const isRemote = /^https:\/\//i.test(src);
   let objectUrl: string | null = null;
   try {
@@ -124,25 +141,25 @@ export async function prepareCover(doc: PapyrusDocument, workerUrl?: string) {
     if (isRemote) {
       // Fetch as a CORS blob instead of setting img.crossOrigin on the raw URL,
       // which can collide with Safari's no-cors image cache when a host declines CORS.
-      let blob = await fetchImageBlob(src, 8000);
+      let blob = await fetchImageBlob(src, timeout);
       if (!blob) {
         const proxied = workerImageProxyUrl(src, workerUrl);
-        if (proxied) blob = await fetchImageBlob(proxied, 8000);
+        if (proxied) blob = await fetchImageBlob(proxied, timeout);
       }
-      if (!blob) return;
-      objectUrl = URL.createObjectURL(blob);
-      decodeTarget = objectUrl;
+      if (blob) {
+        objectUrl = URL.createObjectURL(blob);
+        decodeTarget = objectUrl;
+      }
     }
-
-    const img = await decodeImage(decodeTarget, 8000);
+    // A URL is only a candidate until the browser actually decodes its pixels.
+    const img = await decodeImage(decodeTarget, timeout);
     const w = img.naturalWidth;
     const h = img.naturalHeight;
-    if (!w || !h) return;
-    if (isRemote && (w < 48 || h < 48)) {
-      // Reject tracking pixels or tiny favicons that slipped past URL heuristics.
-      doc.coverImage = undefined;
-      doc.hasOriginalCover = false;
-      return;
+    if (!w || !h || (isRemote && (w < 120 || h < 80))) return false;
+    if (isRemote && !objectUrl) {
+      // Some hosts allow <img> display but prohibit copying to an offline canvas.
+      doc.coverImage = src;
+      return true;
     }
 
     const scale = Math.min(1, 960 / Math.max(w, h));
@@ -164,9 +181,14 @@ export async function prepareCover(doc: PapyrusDocument, workerUrl?: string) {
       return `rgb(${rgb.join(',')})`;
     };
     doc.coverTone = `linear-gradient(180deg,${tone(0, 0.86)},${tone(4, 0.46)})`;
+    if (doc.kind === 'article') {
+      const tint = [0, 1, 2].map((i) => Math.round(190 + (colors[i] + colors[i + 4]) * 0.125));
+      doc.jacketColor = 'rgb(' + tint.join(',') + ')';
+    }
     doc.coverImage = frame;
+    return true;
   } catch {
-    // A remote host may decline a canvas copy. Retain the sanitized direct URL.
+    return false;
   } finally {
     if (objectUrl) URL.revokeObjectURL(objectUrl);
   }

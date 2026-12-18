@@ -1,0 +1,152 @@
+.jacket {
+  width: 100%;
+  aspect-ratio: 2/3;
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  overflow: hidden;
+  container-type: inline-size;
+  border-radius: 6px 10px 10px 6px;
+  text-align: left;
+}
+.jacket:after {
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px #1519220a;
+}
+.jacket > :not(svg) {
+  z-index: 1;
+}
+.jacket .stripe {
+  height: 25cqw;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6.5cqw;
+  font-weight: 585;
+  font-size: 6.9cqw;
+}
+.jacket .stripe span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 44cqw;
+}
+.jacket .shot {
+  width: 100%;
+  aspect-ratio: 16/9;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+.jacket .jtitle {
+  margin: 9.5cqw 7cqw 0 8cqw;
+  font: 600 12.1cqw/1.07 var(--font-display);
+  letter-spacing: -0.022em;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+.jacket .jauthor {
+  font:
+    500 6.8cqw/1.2 'Geist Variable',
+    sans-serif;
+  margin: auto 7cqw 7cqw 8cqw;
+  opacity: 0.85;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.jacket.mini {
+  border-radius: 4px 6px 6px 4px;
+}
+.jacket.mini .stripe {
+  font-size: 9cqw;
+  gap: 4cqw;
+  padding-left: 8cqw;
+}
+.mini .stripe span {
+  max-width: 68cqw;
+}
+.mini .jtitle {
+  font-size: 12.4cqw;
+  margin-top: 10cqw;
+}
+.mini .jauthor {
+  font-size: 7.4cqw;
+}
+.jacket.pattern {
+  color: white !important;
+}
+.jacket.pattern .jtitle {
+  margin-top: auto;
+}
+.jacket.pattern .jauthor {
+  margin-top: 5cqw;
+}
+.jacketMeta {
+  font-size: 11.5px;
+  color: var(--dim);
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.jacketMeta button {
+  color: var(--blue);
+  font-weight: 620;
+}
+.shelf-item:has(.jacket:not(.pattern)) .shelf-actions {
+  background: transparent;
+  backdrop-filter: none;
+}
+.shelf-item:has(.jacket:not(.pattern)) .shelf-actions button[aria-pressed='false'] svg,
+.shelf-item:has(.jacket:not(.pattern)) .shelf-actions button:last-child svg {
+  color: #1a2431 !important;
+  stroke: #1a2431 !important;
+}
+
+.shelf-item:has(.jacket) .original-caption,
+.shelf-item:not(:has(.jacket)) .jacketMeta {
+  display: none;
+}
+.jacket.pattern > svg {
+  filter: brightness(0.6);
+}
+.jacketMeta {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.jacketMeta .find-cover {
+  padding: 5px 9px;
+  background: var(--tint);
+  border-radius: 18px;
+}
+.jacketMeta small {
+  width: 100%;
+}
+.jacket .stripe {
+  flex-shrink: 0;
+}
+.jacket .stripe svg {
+  max-width: 15cqw;
+}
+.jacket .jauthor {
+  flex-shrink: 0;
+}
+.shelf-item:has(.jacket) .shelf-new {
+  top: 28px;
+  left: 6px;
+}
+@container (max-width:145px) {
+  .jacket:not(.mini) .stripe span {
+    display: none;
+  }
+}

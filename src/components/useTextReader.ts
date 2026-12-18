@@ -115,8 +115,7 @@ function spotOf(block: HTMLElement, offset: number, inset?: number): Spot {
 export function useTextReader(
   doc: PapyrusDocument,
   settings: ReaderSettings,
-  comments: boolean,
-  summaryOpen: boolean
+  comments: boolean
 ) {
   const viewport = useRef<HTMLDivElement>(null);
   const measurer = useRef<HTMLDivElement>(null);
@@ -225,7 +224,7 @@ export function useTextReader(
       const w = Math.floor(rect.width);
       const h = Math.floor(rect.height);
       if (!w || !h) return;
-      const key = [w, h, settings.fontFamily, settings.fontSize, settings.lineHeight, settings.margins, summaryOpen].join('|');
+      const key = [w, h, settings.fontFamily, settings.fontSize, settings.lineHeight, settings.margins].join('|');
       if (measured.current.key !== key) measured.current = { key, counts: [] };
       setGeometry(key);
 
@@ -295,7 +294,7 @@ export function useTextReader(
       clearColumns(flow);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc.id, chapters, paged, comments, summaryOpen, chapter, settings.fontFamily, settings.fontSize, settings.lineHeight, settings.margins]);
+  }, [doc.id, chapters, paged, comments, chapter, settings.fontFamily, settings.fontSize, settings.lineHeight, settings.margins]);
 
   // Background measuring of the other chapters, one per idle slot.
   useLayoutEffect(() => {
@@ -451,7 +450,7 @@ export function useTextReader(
       flush.current = () => {};
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc.id, doc.kind, chapters, paged, comments, summaryOpen, settings.fontFamily, settings.fontSize, settings.lineHeight, settings.margins]);
+  }, [doc.id, doc.kind, chapters, paged, comments, settings.fontFamily, settings.fontSize, settings.lineHeight, settings.margins]);
 
   useLayoutEffect(() => () => flush.current(), []);
 

@@ -15,7 +15,6 @@ interface PdfCanvasViewProps {
   pdfLayout: 'single' | 'scroll';
   pdfZoom: number;
   pdfCropMargins: boolean;
-  chromeVisible?: boolean;
   audioOpen?: boolean;
   onTotalPagesLoaded: (total: number) => void;
   onPageTurn: (delta: number) => void;
@@ -172,7 +171,6 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
   pdfLayout,
   pdfZoom,
   pdfCropMargins,
-  chromeVisible = true,
   audioOpen = false,
   onTotalPagesLoaded,
   onPageTurn,
@@ -416,11 +414,8 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
         style={{
           paddingLeft: pad,
           paddingRight: pad,
-          paddingTop: chromeVisible
-            ? 'calc(max(env(safe-area-inset-top), 10px) + 70px)'
-            : 'calc(max(env(safe-area-inset-top), 10px) + 6px)',
-          paddingBottom:
-            chromeVisible || audioOpen
+          paddingTop: 'calc(max(env(safe-area-inset-top), 10px) + 6px)',
+          paddingBottom: audioOpen
               ? 'calc(max(env(safe-area-inset-bottom), 12px) + 116px)'
               : 'max(env(safe-area-inset-bottom), 12px)'
         }}

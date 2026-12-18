@@ -22,7 +22,7 @@ import {
   Sun,
   X
 } from 'lucide-react';
-import { explainPassage, generateDocumentSummary, type Citation } from '../core/aiClient';
+import { explainPassage, type Citation } from '../core/aiClient';
 import { chapterStart } from '../core/readingPosition';
 import { RecapSheet } from './RecapSheet';
 import { usePapyrusStore } from '../core/store';
@@ -67,13 +67,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
     setLibraryTab,
     updateProgress,
     setDocumentReadMode,
-    saveSummary,
     upsertHighlight,
     deleteHighlight,
     toggleBookmark,
     deleteBookmark,
     updateSettings,
-    appendChatMessages,
+    saveChat,
     showToast
   } = usePapyrusStore();
   const readerIntent = usePapyrusStore((s) => s.readerIntent);
@@ -120,11 +119,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
     text: string;
   } | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
-  const [aiInitialPrompt, setAiInitialPrompt] = useState<string | undefined>(undefined);
+  const [chatId, setChatId] = useState<string | null>();
   const [askQuote, setAskQuote] = useState<string | undefined>(undefined);
   const [explain, setExplain] = useState<{ passage: string; text?: string; error?: string } | null>(null);
-  const [summarizing, setSummarizing] = useState(false);
-  const [summaryOpen, setSummaryOpen] = useState(Boolean(doc.summary));
   const [jumpReturn, setJumpReturn] = useState<{
     chapterIdx: number;
     pageIdx: number;
@@ -152,7 +149,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
     turn,
     seekRatio,
     capture
-  } = useTextReader(doc, settings, articleTab === 'comments', summaryOpen);
+  } = useTextReader(doc, settings, articleTab === 'comments');
   const pdfMode = effectiveReadMode(doc, settings.pdfLayout === 'scroll' ? 'scroll' : 'paged');
   const paged = isPdf ? pdfMode === 'paged' : textPaged;
   const chapter = doc.chapters[chapterIdx] || doc.chapters[0];
@@ -351,11 +348,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
     showToast(added ? `Bookmarked · ${label}` : 'Bookmark removed');
   };
 
-  // Library "Recap" opens the reader straight into the recap.
+  // Consume once, after the text reader has measured its viewport.
   useEffect(() => {
-    if (readerIntent === 'recap') {
-      setReaderIntent(null);
-      setActiveSheet('recap');
+    if (!readerIntent) return;
+    setReaderIntent(null);
+    if (readerIntent === 'recap') setActiveSheet('recap');
+    else if ('chatId' in readerIntent) {
+      setChatId(readerIntent.chatId);
+      setActiveSheet('ai-chat');
+    } else {
+      const h = readerIntent.highlight;
+      const paragraph = doc.chapters[h.chapterIdx]?.paragraphs.findIndex(p => p.id === h.paraId);
+      jumpTo(h.chapterIdx, h.pageIdx, paragraph != null && paragraph >= 0 ? { paragraph, offset: 0, inset: 72 } : undefined);
     }
   }, [readerIntent, setReaderIntent]);
 
@@ -372,6 +376,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
   };
 
   const openCitation = (c: Citation) => {
+    setArticleTab('article');
+    setAskQuote(undefined);
     setActiveSheet(null);
     saveReturnPoint();
     if (isPdf) return showPdfPage(c.page ?? 0);
@@ -380,7 +386,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
     let rest = c.paragraph;
     for (let ch = 0; ch < doc.chapters.length; ch++) {
       const n = doc.chapters[ch].paragraphs.length;
-      if (rest < n) return navigate(ch, { paragraph: rest, offset: 0 });
+      if (rest < n) return navigate(ch, { paragraph: rest, offset: 0, inset: 72 });
       rest -= n;
     }
   };
@@ -390,26 +396,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
     : paged
       ? `page ${bookPage + 1}`
       : `${doc.progressPct}%`;
-
-  const handleSummarize = async () => {
-    if (doc.summary) {
-      setSummaryOpen((v) => !v);
-      return;
-    }
-    if (summarizing) return;
-    setSummarizing(true);
-    try {
-      const summary = await generateDocumentSummary(doc, settings.ai);
-      await saveSummary(doc.id, summary);
-      setSummaryOpen(true);
-      showToast('Summary cached offline');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Add an AI API key in Settings first');
-      setActiveSheet('ai-chat');
-    } finally {
-      setSummarizing(false);
-    }
-  };
 
   const handleToggleAudio = () => {
     if (audioOpen) {
@@ -619,7 +605,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                 icon: <MessageCircleQuestion size={15} />,
                 run: () => {
                   setAskQuote(selectedPara.text);
-                  setAiInitialPrompt(undefined);
+                  setChatId(null);
                   setSelectedPara(null);
                   setActiveSheet('ai-chat');
                 }
@@ -769,12 +755,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
 
       {/* Top bar: back, title, search, bookmark */}
       <div
-        className={`fixed left-3 right-3 max-w-2xl mx-auto rounded-full pl-1 pr-1.5 py-1 flex items-center gap-1 z-30 transition-all duration-200 font-ui ${chromeTheme.glassClass}`}
+        inert={!chromeVisible}
+        className={`reader-controls fixed left-3 right-3 max-w-2xl mx-auto rounded-full pl-1 pr-1.5 py-1 flex items-center gap-1 z-30 transition-all duration-200 font-ui ${chromeTheme.glassClass}`}
         style={{
           top: 'max(env(safe-area-inset-top), 10px)',
           boxShadow: `0 8px 24px rgba(0,0,0,${chromeTheme.dark ? '0.42' : '0.08'}), inset 0 0 0 1px ${chromeTheme.border}`,
           opacity: chromeVisible ? 1 : 0,
-          transform: `translateY(${chromeVisible ? '0' : '-16px'})`,
+          transform: `translateY(${chromeVisible ? '0' : '-6px'})`,
           pointerEvents: chromeVisible ? 'auto' : 'none'
         }}
       >
@@ -855,7 +842,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
           pageOffset={doc.pageOffset ?? 0}
           pdfZoom={settings.pdfZoom}
           pdfCropMargins={settings.pdfCropMargins}
-          chromeVisible={chromeVisible}
           audioOpen={audioOpen}
           onTotalPagesLoaded={(total) => {
             if (total !== doc.totalPages) {
@@ -874,7 +860,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
       ) : (
         <div
           className={`reader-body relative flex-1 min-h-0 mx-auto w-full max-w-2xl ${!chromeVisible ? 'chrome-hidden' : ''} ${audioOpen ? 'has-audio' : ''}`}
-          style={{ paddingInline: padX }}
+          style={{ paddingInline: padX, ['--page-bg' as string]: theme.bg }}
           onWheel={(e) => {
             if (!paged || e.ctrlKey || activeSheet) return;
             const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
@@ -1069,26 +1055,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                   >
                     <button
                       type="button"
-                      onClick={handleSummarize}
-                      disabled={summarizing}
+                      onClick={() => setActiveSheet('recap')}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
                       style={{ background: theme.accent, color: '#fff' }}
                     >
-                      {summarizing ? <Loader2 size={13} className="animate-spin" /> : <AlignLeft size={13} />}
-                      <span>
-                        {summarizing
-                          ? 'Summarising…'
-                          : doc.summary
-                            ? summaryOpen
-                              ? 'Hide summary'
-                              : 'Summary'
-                            : 'Summary'}
-                      </span>
+                      <AlignLeft size={13} /> Summary
                     </button>
                     <button
                       type="button"
                       onClick={() => {
-                        setAiInitialPrompt(undefined);
+                        setChatId(undefined);
+                        setAskQuote(undefined);
                         setActiveSheet('ai-chat');
                       }}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
@@ -1111,33 +1088,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                       <span>Listen</span>
                     </button>
                   </div>
-
-                  {/* Cached AI Summary Card */}
-                  {summaryOpen && doc.summary && (
-                    <div
-                      onClick={(e) => e.stopPropagation()}
-                      className="rounded-2xl p-4 mt-4 space-y-2"
-                      style={{ background: theme.surface, border: `1px solid ${theme.accent}44` }}
-                    >
-                      <div className="flex items-center justify-between text-[10.5px] font-bold uppercase tracking-wider">
-                        <span style={{ color: theme.accent }}>In short</span>
-                        <span style={{ color: theme.muted }}>{doc.summary.modelUsed}</span>
-                      </div>
-                      <p className="text-[13px] leading-relaxed" style={{ color: theme.text }}>
-                        {doc.summary.tldr}
-                      </p>
-                      {doc.summary.bullets.length > 0 && (
-                        <ul
-                          className="space-y-1 text-xs leading-relaxed pl-4 list-disc"
-                          style={{ color: theme.muted }}
-                        >
-                          {doc.summary.bullets.map((b, bi) => (
-                            <li key={bi}>{b}</li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                  )}
 
                   {/* Article <-> Top Comments Switcher (Reddit & Hacker News) */}
                   {doc.comments && doc.comments.length > 0 && (
@@ -1244,11 +1194,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
         />
       ) : (
         <div
-          className="fixed left-3 right-3 max-w-xl mx-auto z-30 font-ui flex flex-col gap-2 transition-all duration-200"
+          inert={!chromeVisible}
+          className="reader-controls fixed left-3 right-3 max-w-xl mx-auto z-30 font-ui flex flex-col gap-2 transition-all duration-200"
           style={{
             bottom: 'max(env(safe-area-inset-bottom), 12px)',
             opacity: chromeVisible ? 1 : 0,
-            transform: `translateY(${chromeVisible ? '0' : '18px'})`,
+            transform: `translateY(${chromeVisible ? '0' : '6px'})`,
             pointerEvents: chromeVisible ? 'auto' : 'none'
           }}
         >
@@ -1367,7 +1318,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
               setActiveSheet('recap')
             )}
             {toolButton(<MessageCircleQuestion size={18} />, 'Ask', () => {
-              setAiInitialPrompt(undefined);
+              setChatId(undefined);
               setAskQuote(undefined);
               setActiveSheet('ai-chat');
             })}
@@ -1441,13 +1392,22 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                 style={{ color: chromeTheme.accent }}
                 onClick={async () => {
                   const now = Date.now();
-                  await appendChatMessages(doc.id, [
-                    { id: `u-${now}`, role: 'user', content: `Explain this passage: "${explain.passage.slice(0, 600)}"`, createdAt: now },
-                    { id: `a-${now + 1}`, role: 'assistant', content: explain.text!, createdAt: now + 1 }
-                  ]);
+                  const id = crypto.randomUUID();
+                  try {
+                    await saveChat(doc.id, {
+                      id, title: explain.passage.slice(0, 65), updatedAt: now,
+                      messages: [
+                        { id: `u-${now}`, role: 'user', content: `Explain this passage: "${explain.passage.slice(0, 600)}"`, createdAt: now },
+                        { id: `a-${now + 1}`, role: 'assistant', content: explain.text!, createdAt: now + 1 }
+                      ]
+                    });
+                  } catch {
+                    showToast('Could not save the conversation');
+                    return;
+                  }
                   setExplain(null);
                   setAskQuote(undefined);
-                  setAiInitialPrompt(undefined);
+                  setChatId(id);
                   setActiveSheet('ai-chat');
                 }}
               >
@@ -1480,7 +1440,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
         <AiChatSheet
           doc={doc}
           theme={chromeTheme}
-          initialPrompt={aiInitialPrompt}
+          initialChatId={chatId}
           quote={askQuote}
           onCite={openCitation}
           onClose={() => {
@@ -1496,7 +1456,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
         />
       )}
 
-      {activeSheet && activeSheet !== 'ai-chat' && (
+      {activeSheet && activeSheet !== 'ai-chat' && activeSheet !== 'recap' && (
         <div
           onClick={() => setActiveSheet(null)}
           className="fixed inset-0 z-50 flex flex-col justify-end"

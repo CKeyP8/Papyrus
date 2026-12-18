@@ -131,13 +131,13 @@ async function fetchOgCoverFallback(targetUrl: string): Promise<string | undefin
     if (!res.ok) return undefined;
     const json = await res.json().catch(() => null);
     const img = json?.data?.image;
-    if (img?.url && (typeof img.width !== 'number' || img.width >= 100) && (typeof img.height !== 'number' || img.height >= 80)) {
+    if (
+      img?.url &&
+      (typeof img.width !== 'number' || img.width >= 100) &&
+      (typeof img.height !== 'number' || img.height >= 80)
+    ) {
       const norm = normalizeImageUrl(img.url, targetUrl);
       if (norm) return norm;
-    }
-    const logo = json?.data?.logo;
-    if (logo?.url && typeof logo.width === 'number' && typeof logo.height === 'number' && logo.width >= 200 && logo.height >= 120) {
-      return normalizeImageUrl(logo.url, targetUrl);
     }
     return undefined;
   } catch {
@@ -150,48 +150,67 @@ async function fetchOgCoverFallback(targetUrl: string): Promise<string | undefin
 function firstSrcsetUrl(srcset: string | null): string | null {
   if (!srcset) return null;
   let best: { url: string; score: number } | null = null;
-  for (const part of srcset.split(',')) {
+  for (const part of srcset.split(/,\s+|,(?=https?:\/\/)/i)) {
     const [url, desc] = part.trim().split(/\s+/);
     if (!url) continue;
-    const score = desc?.endsWith('w') ? parseInt(desc, 10) || 0 : desc?.endsWith('x') ? (parseFloat(desc) || 1) * 400 : 100;
+    const score = desc?.endsWith('w')
+      ? parseInt(desc, 10) || 0
+      : desc?.endsWith('x')
+        ? (parseFloat(desc) || 1) * 400
+        : 100;
     if (!best || score > best.score) best = { url, score };
   }
   return best?.url ?? null;
 }
 
-function extractOgImage(doc: Document, pageUrl?: string): string | undefined {
+function extractImages(doc: Document, pageUrl: string): string[] {
+  const images = new Set<string>();
+  const add = (value: unknown) => {
+    const url = normalizeImageUrl(value, pageUrl);
+    if (url) images.add(url);
+  };
   const selectors = [
     'meta[property="og:image:secure_url"]',
     'meta[property="og:image"]',
+    'meta[property="og:image:url"]',
+    'meta[property="twitter:image"]',
     'meta[name="twitter:image:src"]',
     'meta[name="twitter:image"]',
     'link[rel="image_src"]'
   ];
   for (const sel of selectors) {
-    const el = doc.querySelector(sel);
-    const val = el?.getAttribute('content') || el?.getAttribute('href');
-    const norm = normalizeImageUrl(val, pageUrl);
-    if (norm) return norm;
+    for (const el of doc.querySelectorAll(sel)) add(el.getAttribute('content') || el.getAttribute('href'));
   }
-  // Fallback to first substantial content image in DOM (skipping tiny icons/avatars/trackers)
-  for (const img of Array.from(doc.querySelectorAll('article img, main img, img'))) {
+  for (const script of doc.querySelectorAll('script[type="application/ld+json"]')) {
+    try {
+      const json = JSON.parse(script.textContent || '');
+      for (const entry of [json].flat().flatMap((o) => o?.['@graph'] || o)) {
+        for (const image of [entry?.image, entry?.primaryImageOfPage].flat())
+          add(image?.url || image?.contentUrl || image);
+      }
+    } catch {
+      /* Skip malformed embedded metadata. */
+    }
+  }
+  // A comma selector alone uses document order and can put site logos before the lead photo.
+  for (const img of new Set([...doc.querySelectorAll('article img, main img'), ...doc.querySelectorAll('img')])) {
+    if (images.size >= 12) break;
+    if (/avatar|profile|logo|badge|emoji/i.test([img.className, img.getAttribute('alt')].join(' '))) continue;
     const w = Number(img.getAttribute('width') || '0');
     const h = Number(img.getAttribute('height') || '0');
     if ((w > 0 && w < 120) || (h > 0 && h < 80)) continue;
-    const src =
-      firstSrcsetUrl(img.getAttribute('srcset') || img.getAttribute('data-srcset')) ||
-      img.getAttribute('data-src') ||
-      img.getAttribute('data-lazy-src') ||
-      img.getAttribute('data-original') ||
-      img.getAttribute('src');
-    const norm = normalizeImageUrl(src, pageUrl);
-    if (norm) return norm;
+    const picture = img.closest('picture');
+    if (picture) add(firstSrcsetUrl(picture.querySelector('source[srcset]')?.getAttribute('srcset') || null));
+    add(firstSrcsetUrl(img.getAttribute('srcset') || img.getAttribute('data-srcset')));
+    for (const attr of ['data-src', 'data-lazy-src', 'data-original', 'src']) add(img.getAttribute(attr));
   }
-  return undefined;
+  return [...images];
 }
 
 function parseTweetId(rawUrl: string): { user: string; id: string } | null {
-  const match = rawUrl.match(/(?:(?:mobile\.)?x\.com|(?:mobile\.)?twitter\.com|fxtwitter\.com|vxtwitter\.com|fixupx\.com)\/([^/?#]+)\/status\/(\d+)/i);
+  const match = rawUrl.match(
+    /(?:(?:mobile\.)?x\.com|(?:mobile\.)?twitter\.com|fxtwitter\.com|vxtwitter\.com|fixupx\.com)\/([^/?#]+)\/status\/(\d+)/i
+  );
   if (!match) return null;
   return { user: match[1], id: match[2] };
 }
@@ -230,7 +249,11 @@ async function fetchXDirect(rawUrl: string, idPrefix: string): Promise<PapyrusDo
       media_entities?: FxMediaEntity[] | Record<string, FxMediaEntity>;
       content?: { blocks?: { text?: string; type?: string }[] };
     };
-    quote?: { text?: string; author?: { name?: string; screen_name?: string }; media?: { photos?: { url: string }[]; videos?: { thumbnail_url?: string }[] } };
+    quote?: {
+      text?: string;
+      author?: { name?: string; screen_name?: string };
+      media?: { photos?: { url: string }[]; videos?: { thumbnail_url?: string }[] };
+    };
   }
 
   const fetchOne = async (user: string, id: string): Promise<FxTweet> => {
@@ -272,7 +295,7 @@ async function fetchXDirect(rawUrl: string, idPrefix: string): Promise<PapyrusDo
   const entityList = (raw?: FxMediaEntity[] | Record<string, FxMediaEntity>): FxMediaEntity[] =>
     !raw ? [] : Array.isArray(raw) ? raw : Object.values(raw);
 
-  const pickXCover = (): string | undefined => {
+  const pickXCover = (): string[] => {
     const candidates: unknown[] = [
       article?.cover_media?.media_info?.original_img_url,
       article?.cover_media?.media_info?.url,
@@ -300,14 +323,10 @@ async function fetchXDirect(rawUrl: string, idPrefix: string): Promise<PapyrusDo
         ...(tw.quote?.media?.videos || []).map((v) => v.thumbnail_url)
       ])
     ];
-    for (const c of candidates) {
-      const norm = normalizeImageUrl(c, rawUrl);
-      if (norm) return norm;
-    }
-    return undefined;
+    return candidates.map((c) => normalizeImageUrl(c, rawUrl)).filter((url): url is string => !!url);
   };
-
-  let coverImage: string | undefined = pickXCover();
+  const coverCandidates = pickXCover();
+  let coverImage: string | undefined = coverCandidates[0];
 
   if (article?.content?.blocks && article.content.blocks.length > 0) {
     article.content.blocks.forEach((b, idx) => {
@@ -359,9 +378,7 @@ async function fetchXDirect(rawUrl: string, idPrefix: string): Promise<PapyrusDo
   }
 
   const firstText = paragraphs.find((p) => p.text.length > 0)?.text || 'Saved X Post';
-  const title =
-    article?.title?.trim() ||
-    (firstText.length > 78 ? `${firstText.slice(0, 75).trim()}…` : firstText);
+  const title = article?.title?.trim() || (firstText.length > 78 ? `${firstText.slice(0, 75).trim()}…` : firstText);
 
   return {
     id: idPrefix,
@@ -372,6 +389,7 @@ async function fetchXDirect(rawUrl: string, idPrefix: string): Promise<PapyrusDo
     subtitle: chain.length > 1 ? `Unrolled Thread · ${chain.length} posts` : 'X Post',
     sourceUrl: rawUrl,
     coverImage,
+    coverCandidates,
     hasOriginalCover: Boolean(coverImage),
     addedAt: Date.now(),
     lastOpenedAt: Date.now(),
@@ -442,6 +460,7 @@ async function fetchHackerNewsDirect(rawUrl: string, idPrefix: string, workerUrl
     paragraphs = htmlToParagraphs(item.text, idPrefix);
   }
 
+  let coverCandidates: string[] = [];
   // If HN links to an external essay and Worker URL is configured, fetch the essay too!
   if (typeof item.url === 'string' && item.url.startsWith('http')) {
     if (workerUrl.trim()) {
@@ -450,6 +469,7 @@ async function fetchHackerNewsDirect(rawUrl: string, idPrefix: string, workerUrl
         if (ext.paragraphs.length > 0) {
           paragraphs = ext.paragraphs;
           coverImage = ext.coverImage;
+          coverCandidates = ext.coverCandidates || [];
         }
       } catch {
         // Keep HN metadata + comments even if external site blocks extraction
@@ -478,6 +498,7 @@ async function fetchHackerNewsDirect(rawUrl: string, idPrefix: string, workerUrl
     title,
     author,
     subtitle: item.url ? new URL(item.url).hostname.replace(/^www\./, '') : 'Hacker News',
+    coverCandidates,
     sourceUrl: rawUrl,
     coverImage,
     hasOriginalCover: Boolean(coverImage),
@@ -519,19 +540,18 @@ async function fetchRedditDirect(rawUrl: string, idPrefix: string): Promise<Papy
   const subreddit = post.subreddit_name_prefixed || 'Reddit';
   const author = `${subreddit} · u/${post.author || 'unknown'}`;
 
-  let coverImage: string | undefined;
-  const previewUrl = post.preview?.images?.[0]?.source?.url;
-  if (previewUrl) {
-    coverImage = normalizeImageUrl(previewUrl, rawUrl);
-  }
-  if (!coverImage && post.media_metadata && typeof post.media_metadata === 'object') {
-    // Reddit multi-image galleries store high-res photos under media_metadata[id].s.u
-    const firstMedia = Object.values(post.media_metadata as Record<string, { s?: { u?: string; gif?: string } }>)[0];
-    coverImage = normalizeImageUrl(firstMedia?.s?.u || firstMedia?.s?.gif, rawUrl);
-  }
-  if (!coverImage && typeof post.url === 'string' && /\.(jpe?g|png|webp)(\?.*)?$/i.test(post.url)) {
-    coverImage = normalizeImageUrl(post.url, rawUrl);
-  }
+  const coverCandidates = [
+    post.preview?.images?.[0]?.source?.url,
+    ...Object.values((post.media_metadata as Record<string, { s?: { u?: string; gif?: string } }>) || {}).map(
+      (m) => m?.s?.u || m?.s?.gif
+    ),
+    /\.(?:jpe?g|png|webp)(?:\?|$)/i.test(post.url) ? post.url : null,
+    post.thumbnail
+  ]
+    .filter((u) => typeof u === 'string' && /^https?:/i.test(u))
+    .map((u) => normalizeImageUrl(u, rawUrl))
+    .filter((u): u is string => !!u);
+  let coverImage: string | undefined = coverCandidates[0];
   if (!coverImage && typeof post.url === 'string' && post.url.startsWith('http') && !post.url.includes('reddit.com')) {
     coverImage = await fetchOgCoverFallback(post.url);
   }
@@ -577,6 +597,7 @@ async function fetchRedditDirect(rawUrl: string, idPrefix: string): Promise<Papy
     id: idPrefix,
     kind: 'article',
     platform: 'reddit',
+    coverCandidates,
     title,
     author,
     subtitle: `${post.score ?? 0} upvotes · ${post.num_comments ?? comments.length} comments`,
@@ -609,6 +630,7 @@ interface WorkerExtractPayload {
   author?: string;
   subtitle?: string;
   coverImage?: string;
+  coverCandidates?: string[];
   html?: string;
   paragraphs?: TextParagraph[];
   comments?: CommentItem[];
@@ -622,6 +644,7 @@ async function fetchViaWorker(
   author: string;
   subtitle?: string;
   coverImage?: string;
+  coverCandidates?: string[];
   paragraphs: TextParagraph[];
   comments?: CommentItem[];
   platform?: PlatformSource;
@@ -639,13 +662,15 @@ async function fetchViaWorker(
     const idPrefix = `wrk-${Date.now()}`;
     let paragraphs = data.paragraphs || [];
     let coverImage = data.coverImage;
+    const coverCandidates = Array.isArray(data.coverCandidates) ? data.coverCandidates : [];
     let title = data.title || rawUrl;
     let author = data.author || new URL(rawUrl).hostname.replace(/^www\./, '');
 
-    if (paragraphs.length === 0 && data.html) {
+    if (data.html) {
       const dom = new DOMParser().parseFromString(data.html, 'text/html');
-      if (!coverImage) coverImage = extractOgImage(dom, rawUrl);
-      const parsed = new Readability(dom).parse();
+      coverCandidates.push(...extractImages(dom, rawUrl));
+      coverImage ||= coverCandidates[0];
+      const parsed = paragraphs.length ? undefined : new Readability(dom).parse();
       if (parsed?.title) title = parsed.title;
       if (parsed?.byline) author = parsed.byline;
       if (parsed?.content) {
@@ -653,13 +678,14 @@ async function fetchViaWorker(
       }
     }
 
-    coverImage = normalizeImageUrl(coverImage, rawUrl) || (await fetchOgCoverFallback(rawUrl));
+    coverImage = normalizeImageUrl(coverImage, rawUrl) || coverCandidates[0] || (await fetchOgCoverFallback(rawUrl));
 
     return {
       title,
       author,
       subtitle: data.subtitle,
       coverImage,
+      coverCandidates,
       paragraphs,
       comments: data.comments,
       platform: data.platform
@@ -669,7 +695,8 @@ async function fetchViaWorker(
   // Raw HTML response from generic proxy
   const html = await res.text();
   const dom = new DOMParser().parseFromString(html, 'text/html');
-  const coverImage = extractOgImage(dom, rawUrl) || (await fetchOgCoverFallback(rawUrl));
+  const coverCandidates = extractImages(dom, rawUrl);
+  const coverImage = coverCandidates[0] || (await fetchOgCoverFallback(rawUrl));
   const parsed = new Readability(dom).parse();
   const idPrefix = `web-${Date.now()}`;
   const paragraphs = parsed?.content ? htmlToParagraphs(parsed.content, idPrefix) : [];
@@ -677,6 +704,7 @@ async function fetchViaWorker(
     title: parsed?.title || dom.title || rawUrl,
     author: parsed?.byline || new URL(rawUrl).hostname.replace(/^www\./, ''),
     coverImage,
+    coverCandidates,
     paragraphs
   };
 }
@@ -685,10 +713,7 @@ async function fetchViaWorker(
  * Main entry point: adapts any URL from X, Reddit, Hacker News, Medium, Substack, or Web
  * into a clean, offline-ready PapyrusDocument with original cover image + platform fallback.
  */
-export async function importArticleFromUrl(
-  rawUrl: string,
-  workerUrl: string
-): Promise<PapyrusDocument> {
+export async function importArticleFromUrl(rawUrl: string, workerUrl: string): Promise<PapyrusDocument> {
   const normalizedUrl = rawUrl.trim().startsWith('http') ? rawUrl.trim() : `https://${rawUrl.trim()}`;
   const platform = detectPlatform(normalizedUrl);
   const idPrefix = `art-${platform}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -751,35 +776,16 @@ export async function importArticleFromUrl(
   const contentText: string = jinaData?.data?.content || '';
   const title: string = jinaData?.data?.title || new URL(normalizedUrl).hostname;
 
-  // Prefer authentic og:image (usually crisp 16:9 hero) -> Jina image -> Jina images summary -> first content image
-  let coverImage: string | undefined =
-    ogCoverFallback || normalizeImageUrl(jinaData?.data?.image, normalizedUrl);
-
-  if (!coverImage && jinaData?.data?.images && typeof jinaData.data.images === 'object') {
-    const entries = Object.entries(jinaData.data.images as Record<string, unknown>);
-    const lowPriority: string[] = [];
-    for (const [label, urlVal] of entries) {
-      const candidate = normalizeImageUrl(urlVal, normalizedUrl);
-      if (!candidate) continue;
-      if (/\b(?:avatar|icon|logo|badge|profile|headshot)\b/i.test(label)) {
-        lowPriority.push(candidate);
-      } else {
-        coverImage = candidate;
-        break;
-      }
-    }
-    if (!coverImage && lowPriority.length > 0) coverImage = lowPriority[0];
+  const candidates: unknown[] = [ogCoverFallback, jinaData?.data?.image];
+  for (const [label, image] of Object.entries(jinaData?.data?.images || {})) {
+    if (!/\b(?:avatar|icon|logo|badge|profile|headshot)\b/i.test(label)) candidates.push(image);
   }
-  if (!coverImage) {
-    const allMdImages = contentText.matchAll(/!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/g);
-    for (const m of allMdImages) {
-      const candidate = normalizeImageUrl(m[1], normalizedUrl);
-      if (candidate) {
-        coverImage = candidate;
-        break;
-      }
-    }
+  for (const match of contentText.matchAll(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g)) {
+    if (!/avatar|logo|icon|badge/i.test(match[1])) candidates.push(match[2]);
   }
+  const coverCandidates = candidates
+    .map((value) => normalizeImageUrl(value, normalizedUrl))
+    .filter((url): url is string => !!url);
 
   const paragraphs: TextParagraph[] = contentText
     .split(/\n{2,}/)
@@ -806,7 +812,8 @@ export async function importArticleFromUrl(
   return buildArticleDoc(idPrefix, platform, normalizedUrl, {
     title,
     author: new URL(normalizedUrl).hostname.replace(/^www\./, ''),
-    coverImage,
+    coverImage: coverCandidates[0],
+    coverCandidates,
     paragraphs
   });
 }
@@ -820,6 +827,7 @@ function buildArticleDoc(
     author: string;
     subtitle?: string;
     coverImage?: string;
+    coverCandidates?: string[];
     paragraphs: TextParagraph[];
     comments?: CommentItem[];
   }
@@ -833,6 +841,7 @@ function buildArticleDoc(
     subtitle: data.subtitle,
     sourceUrl,
     coverImage: data.coverImage,
+    coverCandidates: data.coverCandidates,
     hasOriginalCover: Boolean(data.coverImage),
     addedAt: Date.now(),
     lastOpenedAt: Date.now(),
