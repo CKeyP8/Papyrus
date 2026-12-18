@@ -169,7 +169,7 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
   setLibraryFilter: (libraryFilter) => set({ libraryFilter }),
 
   addDocument: async (doc, binaryBlob) => {
-    await prepareCover(doc);
+    await prepareCover(doc, get().settings.workerUrl);
     if (binaryBlob) {
       await storageAdapter.saveBinaryBlob(doc.id, binaryBlob.buffer, binaryBlob.mimeType);
     }

@@ -15,6 +15,8 @@ interface PdfCanvasViewProps {
   pdfLayout: 'single' | 'scroll';
   pdfZoom: number;
   pdfCropMargins: boolean;
+  chromeVisible?: boolean;
+  audioOpen?: boolean;
   onTotalPagesLoaded: (total: number) => void;
   onPageTurn: (delta: number) => void;
   onVisiblePageChange?: (pageIdx: number, pageOffset: number) => void;
@@ -170,6 +172,8 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
   pdfLayout,
   pdfZoom,
   pdfCropMargins,
+  chromeVisible = true,
+  audioOpen = false,
   onTotalPagesLoaded,
   onPageTurn,
   onVisiblePageChange,
@@ -408,8 +412,18 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
       <div
         ref={scrollerRef}
         data-pdf-page={index}
-        className="flex-1 overflow-y-auto overflow-x-auto pt-20 pb-32"
-        style={{ paddingLeft: pad, paddingRight: pad }}
+        className="flex-1 overflow-y-auto overflow-x-auto"
+        style={{
+          paddingLeft: pad,
+          paddingRight: pad,
+          paddingTop: chromeVisible
+            ? 'calc(max(env(safe-area-inset-top), 10px) + 70px)'
+            : 'calc(max(env(safe-area-inset-top), 10px) + 6px)',
+          paddingBottom:
+            chromeVisible || audioOpen
+              ? 'calc(max(env(safe-area-inset-bottom), 12px) + 116px)'
+              : 'max(env(safe-area-inset-bottom), 12px)'
+        }}
       >
         {box && (
           <PdfPageCanvas key={index} pdf={pdf} pageNumber={index + 1} box={box} cssFilter={pf.cssFilter} onDoubleTap={onCycleZoom} />

@@ -23,9 +23,11 @@
 html,
 body,
 #root {
+  width: 100%;
   height: 100%;
   margin: 0;
   padding: 0;
+  background-color: var(--papyrus-bg);
   overscroll-behavior-y: none;
   font-family: var(--font-ui);
   -webkit-font-smoothing: antialiased;
@@ -65,8 +67,15 @@ body,
 .reader-body {
   display: flex;
   flex-direction: column;
-  margin-top: calc(max(env(safe-area-inset-top), 10px) + 66px);
-  margin-bottom: calc(max(env(safe-area-inset-bottom), 12px) + 112px);
+  padding-top: calc(max(env(safe-area-inset-top), 10px) + 66px);
+  padding-bottom: calc(max(env(safe-area-inset-bottom), 12px) + 112px);
+}
+.reader-body.chrome-hidden {
+  padding-top: calc(max(env(safe-area-inset-top), 10px) + 6px);
+  padding-bottom: max(env(safe-area-inset-bottom), 12px);
+}
+.reader-body.chrome-hidden.has-audio {
+  padding-bottom: calc(max(env(safe-area-inset-bottom), 12px) + 122px);
 }
 .text-viewport {
   flex: 1 1 0%;

@@ -4,12 +4,15 @@ export interface ThemePalette {
   id: ReadingThemeId;
   name: string;
   bg: string;
+  libraryBg: string;
   surface: string;
   card: string;
   text: string;
   muted: string;
   border: string;
   accent: string;
+  onAccent: string;
+  accentSoft: string;
   glassClass: string;
   dark: boolean;
   swatchBg: string;
@@ -21,12 +24,15 @@ export const READING_THEMES: Record<ReadingThemeId, ThemePalette> = {
     id: 'paper',
     name: 'Paper',
     bg: '#FFFDF9',
+    libraryBg: '#F7F4EE',
     surface: '#F3EFE7',
     card: '#FFFFFF',
     text: '#151922',
     muted: '#7E828B',
     border: 'rgba(21, 25, 34, 0.09)',
     accent: '#2D5A8C',
+    onAccent: '#FFFFFF',
+    accentSoft: 'rgba(45, 90, 140, 0.10)',
     glassClass: 'ios-glass-light',
     dark: false,
     swatchBg: '#FFFDF9',
@@ -36,12 +42,15 @@ export const READING_THEMES: Record<ReadingThemeId, ThemePalette> = {
     id: 'sepia',
     name: 'Sepia',
     bg: '#F8F1E3',
+    libraryBg: '#F4ECDC',
     surface: '#EFE5D1',
     card: '#FBF6EC',
     text: '#3B2F23',
     muted: '#7B6855',
     border: 'rgba(92, 69, 43, 0.14)',
     accent: '#B5651D',
+    onAccent: '#FFFFFF',
+    accentSoft: 'rgba(181, 101, 29, 0.13)',
     glassClass: 'ios-glass-sepia',
     dark: false,
     swatchBg: '#F8F1E3',
@@ -51,12 +60,15 @@ export const READING_THEMES: Record<ReadingThemeId, ThemePalette> = {
     id: 'quiet',
     name: 'Quiet',
     bg: '#2C2C2E',
+    libraryBg: '#1F1F22',
     surface: '#3A3A3C',
-    card: '#363639',
+    card: '#2C2C30',
     text: '#EBEBF0',
     muted: '#AEAEB2',
     border: 'rgba(255, 255, 255, 0.11)',
     accent: '#8FB6E0',
+    onAccent: '#0E1722',
+    accentSoft: 'rgba(143, 182, 224, 0.16)',
     glassClass: 'ios-glass-quiet',
     dark: true,
     swatchBg: '#2C2C2E',
@@ -66,16 +78,19 @@ export const READING_THEMES: Record<ReadingThemeId, ThemePalette> = {
     id: 'oled',
     name: 'Midnight',
     bg: '#000000',
+    libraryBg: '#000000',
     surface: '#161618',
-    card: '#1C1C1E',
-    text: '#D4D4D8',
+    card: '#141416',
+    text: '#E4E4E7',
     muted: '#8E8E93',
-    border: 'rgba(255, 255, 255, 0.12)',
+    border: 'rgba(255, 255, 255, 0.13)',
     accent: '#8FB6E0',
+    onAccent: '#0B121B',
+    accentSoft: 'rgba(143, 182, 224, 0.16)',
     glassClass: 'ios-glass-oled',
     dark: true,
     swatchBg: '#000000',
-    swatchText: '#D4D4D8'
+    swatchText: '#E4E4E7'
   }
 };
 

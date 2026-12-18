@@ -16,6 +16,7 @@ import {
   Play,
   Plus,
   Search,
+  Settings,
   Volume2,
   X
 } from 'lucide-react';
@@ -60,15 +61,26 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
     }
   }, []);
 
-  // The library is always light: warm paper, ink and one Harbor blue.
-  const dark = false;
-  const bg = '#F7F4EE';
-  const card = '#FFFFFF';
-  const fg = '#151922';
-  const muted = '#7E828B';
-  const border = 'rgba(21,25,34,0.08)';
-  const accent = '#2D5A8C';
+  const theme = READING_THEMES[settings.theme];
+  const dark = theme.dark;
+  const bg = theme.libraryBg;
+  const card = theme.card;
+  const fg = theme.text;
+  const muted = theme.muted;
+  const border = theme.border;
+  const accent = theme.accent;
+  const onAccent = theme.onAccent;
+  const accentSoft = theme.accentSoft;
+  const accentShadow = dark ? '0 6px 16px -6px rgba(0,0,0,.6)' : `0 6px 16px -6px ${accent}99`;
+  const elevatedCardShadow = dark
+    ? `inset 0 0 0 1px ${border}, 0 14px 30px -18px rgba(0,0,0,.65)`
+    : `0 1px 0 ${border}, 0 14px 30px -18px rgba(0,0,0,.35)`;
   const setReaderIntent = usePapyrusStore((s) => s.setReaderIntent);
+  const [prevTab, setPrevTab] = useState<'library' | 'collections' | 'notebook'>('library');
+  const openSettings = () => {
+    if (libraryTab !== 'settings') setPrevTab(libraryTab);
+    setLibraryTab('settings');
+  };
 
   const { collections, favourites, open: openShelfSheet, error: shelfError } = useShelves();
   const [openCollectionId, setOpenCollectionId] = useState<string | null>(null);
@@ -170,15 +182,27 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                     Library
                   </h1>
                 </div>
-                <button
-                  type="button"
-                  onClick={onOpenAdd}
-                  aria-label="Add"
-                  className="w-10 h-10 rounded-full grid place-items-center cursor-pointer active:scale-95 transition shrink-0"
-                  style={{ background: accent, color: '#fff', boxShadow: '0 6px 16px -6px rgba(45,90,140,.7)' }}
-                >
-                  <Plus size={20} />
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={openSettings}
+                    aria-label="Settings"
+                    title="Settings"
+                    className="w-10 h-10 rounded-full grid place-items-center cursor-pointer active:scale-95 transition shrink-0"
+                    style={{ background: card, color: fg, boxShadow: `inset 0 0 0 1px ${border}` }}
+                  >
+                    <Settings size={18} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenAdd}
+                    aria-label="Add"
+                    className="w-10 h-10 rounded-full grid place-items-center cursor-pointer active:scale-95 transition shrink-0"
+                    style={{ background: accent, color: onAccent, boxShadow: accentShadow }}
+                  >
+                    <Plus size={20} />
+                  </button>
+                </div>
               </div>
 
               {documents.length > 0 && (
@@ -206,14 +230,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
               {availablePlatforms.length > 0 && (
                 <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 -mx-4 px-4">
                   {[
-                    { id: 'all' as const, label: `All (${byLatestOpened.length})` },
+                    { id: 'all' as const, label: `All (${byLatestOpened.length})`, count: byLatestOpened.length },
                     ...(libraryFilter === 'articles'
-                      ? [{ id: 'articles' as const, label: `Articles (${allArticles.length})` }]
+                      ? [{ id: 'articles' as const, label: `Articles (${allArticles.length})`, count: allArticles.length }]
                       : []),
-                    ...availablePlatforms.map((plat) => ({
-                      id: plat,
-                      label: `${PLATFORM_META[plat].label} (${byLatestOpened.filter((d) => d.platform === plat).length})`
-                    }))
+                    ...availablePlatforms.map((plat) => {
+                      const count = byLatestOpened.filter((d) => d.platform === plat).length;
+                      return {
+                        id: plat,
+                        count,
+                        label: `${PLATFORM_META[plat].label} (${count})`
+                      };
+                    })
                   ].map((chip) => {
                     const active = libraryFilter === chip.id;
                     const meta = chip.id === 'all' || chip.id === 'articles' ? null : PLATFORM_META[chip.id];
@@ -225,20 +253,27 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium shrink-0 cursor-pointer transition"
                         style={
                           active
-                            ? { background: accent, color: '#fff' }
+                            ? { background: accent, color: onAccent }
                             : { color: fg, boxShadow: `inset 0 0 0 1px ${border}` }
                         }
                       >
                         {chip.id === 'epub' && (
-                          <span className="w-1.5 h-1.5 rounded-full" style={{ background: active ? '#fff' : accent }} />
+                          <span className="w-1.5 h-1.5 rounded-full" style={{ background: active ? onAccent : accent }} />
                         )}
                         {chip.id === 'pdf' && (
-                          <span className="w-1.5 h-1.5 rounded-full" style={{ background: active ? '#fff' : '#FF3B30' }} />
+                          <span className="w-1.5 h-1.5 rounded-full" style={{ background: active ? onAccent : '#FF3B30' }} />
                         )}
                         {meta?.svgPath && (
-                          <PlatformGlyph platform={chip.id as PlatformSource} size={11} color={active ? '#fff' : meta.badgeBg === '#000000' || meta.badgeBg === '#12100E' ? fg : meta.badgeBg} />
+                          <PlatformGlyph platform={chip.id as PlatformSource} size={11} color={active ? onAccent : meta.badgeBg === '#000000' || meta.badgeBg === '#12100E' ? fg : meta.badgeBg} />
                         )}
-                        <span>{chip.label}</span>
+                        {chip.id === 'x' ? (
+                          <>
+                            <span className="sr-only">X</span>
+                            <span>({chip.count})</span>
+                          </>
+                        ) : (
+                          <span>{chip.label}</span>
+                        )}
                       </button>
                     );
                   })}
@@ -258,7 +293,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                     </p>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-                    <button type="button" onClick={onOpenAdd} className="py-3 px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer" style={{ background: accent, color: '#fff' }}>
+                    <button type="button" onClick={onOpenAdd} className="py-3 px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer" style={{ background: accent, color: onAccent }}>
                       <Link2 size={15} />
                       <span>Save a link</span>
                     </button>
@@ -277,7 +312,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                       onClick={() => openDocument(recentDoc.id)}
                       onKeyDown={(e) => e.key === 'Enter' && openDocument(recentDoc.id)}
                       className="w-full text-left rounded-[24px] p-4 cursor-pointer transition active:scale-[0.99] flex gap-4 items-center"
-                      style={{ background: card, boxShadow: `0 1px 0 ${border}, 0 14px 30px -18px rgba(0,0,0,.35)` }}
+                      style={{ background: card, boxShadow: elevatedCardShadow }}
                     >
                       <div className="w-[80px] shrink-0">
                         <SmartBookCover key={recentDoc.id} doc={recentDoc} compact />
@@ -327,7 +362,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                               openDocument(recentDoc.id);
                             }}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
-                            style={{ background: accent, color: '#fff' }}
+                            style={{ background: accent, color: onAccent }}
                           >
                             <Play size={12} fill="currentColor" /> Resume
                           </button>
@@ -339,7 +374,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                               openDocument(recentDoc.id);
                             }}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
-                            style={{ background: 'rgba(45,90,140,.09)', color: accent }}
+                            style={{ background: accentSoft, color: accent }}
                           >
                             {recentDoc.kind === 'article' ? <AlignLeft size={13} /> : <History size={13} />}
                             {recentDoc.kind === 'article' ? 'Summary' : 'Recap'}
@@ -524,15 +559,27 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                       Collections
                     </h1>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => openShelfSheet('new')}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-full text-xs font-semibold cursor-pointer active:scale-95 transition shrink-0"
-                    style={{ background: accent, color: '#fff', boxShadow: '0 6px 16px -6px rgba(45,90,140,.65)' }}
-                  >
-                    <Plus size={14} />
-                    <span>New</span>
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={openSettings}
+                      aria-label="Settings"
+                      title="Settings"
+                      className="w-10 h-10 rounded-full grid place-items-center cursor-pointer active:scale-95 transition shrink-0"
+                      style={{ background: card, color: fg, boxShadow: `inset 0 0 0 1px ${border}` }}
+                    >
+                      <Settings size={18} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openShelfSheet('new')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-full text-xs font-semibold cursor-pointer active:scale-95 transition shrink-0"
+                      style={{ background: accent, color: onAccent, boxShadow: accentShadow }}
+                    >
+                      <Plus size={14} />
+                      <span>New</span>
+                    </button>
+                  </div>
                 </div>
 
                 {shelfError && (
@@ -546,7 +593,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                   type="button"
                   onClick={() => setOpenCollectionId('hearts')}
                   className="w-full rounded-[22px] p-4 flex items-center gap-3.5 text-left cursor-pointer transition active:scale-[0.99]"
-                  style={{ background: card, boxShadow: `0 1px 0 ${border}, 0 12px 26px -18px rgba(0,0,0,.25)` }}
+                  style={{ background: card, boxShadow: elevatedCardShadow }}
                 >
                   <span
                     className="w-12 h-12 rounded-[15px] grid place-items-center shrink-0"
@@ -594,7 +641,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                         type="button"
                         onClick={() => openShelfSheet('new')}
                         className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold cursor-pointer"
-                        style={{ background: 'rgba(45,90,140,.09)', color: accent }}
+                        style={{ background: accentSoft, color: accent }}
                       >
                         <Plus size={13} />
                         <span>New collection</span>
@@ -629,7 +676,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                                 ) : (
                                   <span
                                     className="w-11 h-11 rounded-xl grid place-items-center"
-                                    style={{ background: 'rgba(45,90,140,.09)', color: accent }}
+                                    style={{ background: accentSoft, color: accent }}
                                   >
                                     <Folder size={20} />
                                   </span>
@@ -669,21 +716,33 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
           {/* =============================================================== */}
           {libraryTab === 'notebook' && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <h1 className="text-[28px] font-bold tracking-tight" style={{ color: fg }}>
+              <div className="flex items-center justify-between gap-2 pt-2">
+                <h1 className="font-display text-[34px] font-semibold tracking-tight leading-none" style={{ color: fg }}>
                   Notebook
                 </h1>
-                {highlights.length > 0 && (
+                <div className="flex items-center gap-2 shrink-0">
+                  {highlights.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={exportHighlightsMarkdown}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-semibold cursor-pointer"
+                      style={{ background: card, color: accent, border: `1px solid ${border}` }}
+                    >
+                      <Download size={13} />
+                      <span>Copy Markdown</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={exportHighlightsMarkdown}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
-                    style={{ background: card, color: accent, border: `1px solid ${border}` }}
+                    onClick={openSettings}
+                    aria-label="Settings"
+                    title="Settings"
+                    className="w-10 h-10 rounded-full grid place-items-center cursor-pointer active:scale-95 transition shrink-0"
+                    style={{ background: card, color: fg, boxShadow: `inset 0 0 0 1px ${border}` }}
                   >
-                    <Download size={13} />
-                    <span>Copy Markdown</span>
+                    <Settings size={18} />
                   </button>
-                )}
+                </div>
               </div>
 
               {highlights.length === 0 ? (
@@ -765,17 +824,33 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
           {/* =============================================================== */}
           {libraryTab === 'settings' && (
             <div className="space-y-4">
-              <h1 className="text-[28px] font-bold tracking-tight" style={{ color: fg }}>
-                Settings
-              </h1>
+              <div className="pt-2">
+                <button
+                  type="button"
+                  onClick={() => setLibraryTab(prevTab)}
+                  className="inline-flex items-center gap-0.5 text-[12.5px] font-semibold cursor-pointer mb-1.5"
+                  style={{ color: accent }}
+                >
+                  <ChevronLeft size={15} />
+                  <span>Back</span>
+                </button>
+                <h1 className="font-display text-[32px] font-semibold tracking-tight leading-none" style={{ color: fg }}>
+                  Settings
+                </h1>
+              </div>
 
               {/* Appearance quick toggle */}
               <div
                 className="rounded-2xl p-4 space-y-2.5"
                 style={{ background: card, border: `1px solid ${border}` }}
               >
-                <div className="text-xs font-semibold" style={{ color: fg }}>
-                  Default Reading Theme
+                <div>
+                  <div className="text-xs font-semibold" style={{ color: fg }}>
+                    Appearance
+                  </div>
+                  <div className="text-[11px] mt-0.5" style={{ color: muted }}>
+                    Applies to both the library and reader.
+                  </div>
                 </div>
                 <div className="grid grid-cols-4 gap-2">
                   {Object.values(READING_THEMES).map((t) => (
@@ -978,7 +1053,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                         showToast('Copied Papyrus Shortcut URL prefix');
                       }}
                       className="px-2 py-1 rounded-lg text-[10px] font-semibold flex items-center gap-1 cursor-pointer"
-                      style={{ background: accent, color: '#fff' }}
+                      style={{ background: accent, color: onAccent }}
                     >
                       <Copy size={11} /> Copy
                     </button>
@@ -990,33 +1065,44 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
         </div>
       </div>
 
-      {/* Floating pill tab bar (with inline Collections folder icon) */}
+      {/* Floating pill tab bar (Library · Read · Notebook | Collections) */}
       <div
-        className="fixed left-1/2 -translate-x-1/2 rounded-full p-1.5 flex items-center gap-0.5 z-30 ios-glass-light"
+        className={`fixed left-1/2 -translate-x-1/2 rounded-full p-1.5 flex items-center gap-0.5 z-30 ${theme.glassClass}`}
         style={{
           bottom: 'max(env(safe-area-inset-bottom), 16px)',
-          boxShadow: `0 10px 30px -10px rgba(0,0,0,.35), inset 0 0 0 1px ${border}`
+          boxShadow: dark
+            ? `0 12px 32px -10px rgba(0,0,0,.75), inset 0 0 0 1px ${border}`
+            : `0 10px 30px -10px rgba(0,0,0,.32), inset 0 0 0 1px ${border}`
         }}
       >
-        {[
-          { id: 'library' as const, label: 'Library' },
-          { id: 'notebook' as const, label: 'Notebook' },
-          { id: 'settings' as const, label: 'Settings' }
-        ].map((t) => {
-          const active = libraryTab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setLibraryTab(t.id)}
-              aria-current={active ? 'page' : undefined}
-              className="px-3.5 sm:px-4 py-2 rounded-full text-[12.5px] font-semibold cursor-pointer transition whitespace-nowrap"
-              style={active ? { background: accent, color: '#fff' } : { color: muted }}
-            >
-              {t.label}
-            </button>
-          );
-        })}
+        <button
+          type="button"
+          onClick={() => setLibraryTab('library')}
+          aria-current={libraryTab === 'library' ? 'page' : undefined}
+          className="px-3.5 sm:px-4 py-2 rounded-full text-[12.5px] font-semibold cursor-pointer transition whitespace-nowrap"
+          style={libraryTab === 'library' ? { background: accent, color: onAccent } : { color: muted }}
+        >
+          Library
+        </button>
+        <button
+          type="button"
+          disabled={!recentDoc}
+          onClick={() => recentDoc && openDocument(recentDoc.id)}
+          title={recentDoc ? `Resume ${recentDoc.title}` : 'No items to read yet'}
+          className="px-3.5 sm:px-4 py-2 rounded-full text-[12.5px] font-semibold transition whitespace-nowrap disabled:opacity-40 disabled:cursor-default cursor-pointer"
+          style={{ color: recentDoc ? fg : muted }}
+        >
+          Read
+        </button>
+        <button
+          type="button"
+          onClick={() => setLibraryTab('notebook')}
+          aria-current={libraryTab === 'notebook' ? 'page' : undefined}
+          className="px-3.5 sm:px-4 py-2 rounded-full text-[12.5px] font-semibold cursor-pointer transition whitespace-nowrap"
+          style={libraryTab === 'notebook' ? { background: accent, color: onAccent } : { color: muted }}
+        >
+          Notebook
+        </button>
         <span className="w-px h-[18px] mx-0.5 shrink-0" style={{ background: border }} aria-hidden="true" />
         <button
           type="button"
@@ -1028,7 +1114,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
             setLibraryTab('collections');
           }}
           className="w-9 h-9 rounded-full grid place-items-center cursor-pointer transition shrink-0"
-          style={libraryTab === 'collections' ? { background: accent, color: '#fff' } : { color: muted }}
+          style={libraryTab === 'collections' ? { background: accent, color: onAccent } : { color: muted }}
         >
           <Folder size={17} />
         </button>

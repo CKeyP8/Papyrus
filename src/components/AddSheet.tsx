@@ -93,8 +93,10 @@ export const AddSheet: React.FC<AddSheetProps> = ({ theme, initialUrl = '', onCl
     openDocument(doc.id);
   };
 
-  const sheetBg = theme.dark ? '#1C1C1E' : '#F2F2F7';
-  const cardBg = theme.dark ? '#2C2C2E' : '#FFFFFF';
+  const isOled = theme.id === 'oled';
+  const isSepia = theme.id === 'sepia';
+  const sheetBg = isOled ? '#121214' : theme.dark ? '#1C1C1E' : isSepia ? '#EFE5D1' : '#F2F2F7';
+  const cardBg = isOled ? '#1C1C1E' : theme.dark ? '#2C2C2E' : isSepia ? '#FBF6EC' : '#FFFFFF';
 
   return (
     <div
@@ -186,7 +188,7 @@ export const AddSheet: React.FC<AddSheetProps> = ({ theme, initialUrl = '', onCl
                 type="submit"
                 disabled={busy || !url.trim()}
                 className="w-full py-3 rounded-2xl text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                style={{ background: theme.accent, color: '#fff' }}
+                style={{ background: theme.accent, color: theme.onAccent }}
               >
                 {busy ? <Loader2 size={16} className="animate-spin" /> : null}
                 <span>{busy ? statusMsg || 'Adapting…' : 'Adapt Into Readable Article'}</span>
@@ -265,7 +267,7 @@ export const AddSheet: React.FC<AddSheetProps> = ({ theme, initialUrl = '', onCl
               <button
                 type="submit"
                 className="w-full py-3 rounded-2xl text-sm font-semibold cursor-pointer"
-                style={{ background: theme.accent, color: '#fff' }}
+                style={{ background: theme.accent, color: theme.onAccent }}
               >
                 Save to Library
               </button>

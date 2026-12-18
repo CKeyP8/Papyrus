@@ -50,7 +50,7 @@ import { speechEngine } from '../platform/speech';
 import { AiChatSheet } from './AiChatSheet';
 import { AudioMiniPlayer } from './AudioMiniPlayer';
 import { PdfCanvasView } from './PdfCanvasView';
-import { PLATFORM_META, PlatformGlyph } from './PlatformLogo';
+import { PLATFORM_META, PlatformGlyph, useResilientImage } from './PlatformLogo';
 
 interface ReaderViewProps {
   doc: PapyrusDocument;
@@ -81,11 +81,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
 
   const isPdf = doc.kind === 'pdf';
   const isArticle = doc.kind === 'article';
+  const heroCover = useResilientImage(isArticle && doc.hasOriginalCover ? doc.coverImage : undefined);
   const theme = READING_THEMES[settings.theme];
   const pdfPalette = PDF_FILTERS[settings.pdfFilter];
   const chromeTheme = isPdf
     ? {
         ...theme,
+        bg: pdfPalette.backdrop,
+        card: pdfPalette.dark
+          ? settings.pdfFilter === 'oled'
+            ? '#1C1C1E'
+            : '#2C2C2E'
+          : settings.pdfFilter === 'sepia'
+            ? '#FBF6EC'
+            : '#FFFFFF',
         text: pdfPalette.text,
         muted: pdfPalette.muted,
         border: pdfPalette.border,
@@ -95,6 +104,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
         dark: pdfPalette.dark
       }
     : theme;
+  const isSepiaTone = isPdf ? settings.pdfFilter === 'sepia' : settings.theme === 'sepia';
+  const isOledTone = isPdf ? settings.pdfFilter === 'oled' : settings.theme === 'oled';
+  const sheetBg = isOledTone ? '#121214' : chromeTheme.dark ? '#1C1C1E' : isSepiaTone ? '#EFE5D1' : '#F2F2F7';
+  const sheetCard = isOledTone ? '#1C1C1E' : chromeTheme.dark ? '#2C2C2E' : isSepiaTone ? '#FBF6EC' : '#FFFFFF';
 
   const [chromeVisible, setChromeVisible] = useState(true);
   const [activeSheet, setActiveSheet] = useState<ReaderSheet>(null);
@@ -842,6 +855,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
           pageOffset={doc.pageOffset ?? 0}
           pdfZoom={settings.pdfZoom}
           pdfCropMargins={settings.pdfCropMargins}
+          chromeVisible={chromeVisible}
+          audioOpen={audioOpen}
           onTotalPagesLoaded={(total) => {
             if (total !== doc.totalPages) {
               showPdfPage(doc.currentPage, total, doc.pageOffset ?? 0);
@@ -858,7 +873,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
         />
       ) : (
         <div
-          className="reader-body relative flex-1 min-h-0 mx-auto w-full max-w-2xl"
+          className={`reader-body relative flex-1 min-h-0 mx-auto w-full max-w-2xl ${!chromeVisible ? 'chrome-hidden' : ''} ${audioOpen ? 'has-audio' : ''}`}
           style={{ paddingInline: padX }}
           onWheel={(e) => {
             if (!paged || e.ctrlKey || activeSheet) return;
@@ -962,31 +977,59 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
           >
             <div className={`text-flow ${fontCls}`}>
               {/* Article Hero Cover & Metadata */}
-              {showHero && (
+              {showHero && (() => {
+                const isIconWordmark = doc.platform === 'x';
+                const heroContain = Boolean(
+                  heroCover.loaded && heroCover.loaded.width / heroCover.loaded.height < 1.15
+                );
+                const heroBlur = Boolean(heroContain && heroCover.loaded && !doc.coverTone);
+                return (
                 <div data-hero data-paragraph="-1" className="mb-5 font-ui">
-                  {doc.hasOriginalCover && doc.coverImage ? (
-                    <div className="w-full aspect-video rounded-2xl overflow-hidden mb-4 relative shadow-md bg-neutral-900 break-inside-avoid">
+                  {heroCover.active ? (
+                    <div
+                      className="w-full aspect-video rounded-2xl overflow-hidden mb-4 relative shadow-md break-inside-avoid"
+                      style={{ background: doc.coverTone || theme.surface }}
+                    >
+                      {heroBlur && (
+                        <img
+                          src={heroCover.active.src}
+                          alt=""
+                          aria-hidden="true"
+                          referrerPolicy={heroCover.active.referrerPolicy}
+                          className="absolute inset-0 w-full h-full object-cover blur-xl scale-125 brightness-[0.45] pointer-events-none"
+                        />
+                      )}
                       <img
-                        src={doc.coverImage}
+                        ref={heroCover.imgRef}
+                        key={`${heroCover.active.src}|${heroCover.active.referrerPolicy}`}
+                        src={heroCover.active.src}
                         alt={doc.title}
-                        referrerPolicy="no-referrer"
-                        className="absolute inset-0 w-full h-full object-contain"
+                        referrerPolicy={heroCover.active.referrerPolicy}
+                        onLoad={heroCover.onLoad}
+                        onError={heroCover.onError}
+                        className={`absolute inset-0 w-full h-full ${heroContain ? 'object-contain' : 'object-cover'}`}
                       />
                       <span
-                        className="absolute top-3 left-3 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10.5px] font-semibold shadow"
+                        className={`absolute top-3 left-3 inline-flex items-center justify-center gap-1.5 rounded-full text-[10.5px] font-semibold shadow ${
+                          isIconWordmark ? 'w-7 h-7 p-0' : 'px-2.5 py-1'
+                        }`}
                         style={{ background: meta.badgeBg, color: meta.badgeFg }}
+                        title={meta.label}
                       >
                         <PlatformGlyph platform={doc.platform} size={11} color={meta.badgeFg} />
-                        <span>{meta.label}</span>
+                        {isIconWordmark ? <span className="sr-only">{meta.label}</span> : <span>{meta.label}</span>}
                       </span>
                     </div>
                   ) : (
                     <div
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold mb-3"
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-full text-[11px] font-semibold mb-3 ${
+                        isIconWordmark ? 'w-7 h-7 p-0' : 'px-2.5 py-1'
+                      }`}
                       style={{ background: meta.badgeBg, color: meta.badgeFg }}
+                      title={meta.label}
                     >
                       <PlatformGlyph platform={doc.platform} size={11} color={meta.badgeFg} />
-                      <span>{meta.label}</span>
+                      {isIconWordmark ? <span className="sr-only">{meta.label}</span> : <span>{meta.label}</span>}
                     </div>
                   )}
 
@@ -1128,7 +1171,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                     </div>
                   )}
                 </div>
-              )}
+                );
+              })()}
 
               {/* Body: Comments OR Paragraphs */}
               {isArticle && articleTab === 'comments' && doc.comments ? (
@@ -1352,7 +1396,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
             bottom: chromeVisible
               ? 'calc(max(env(safe-area-inset-bottom), 12px) + 118px)'
               : 'max(env(safe-area-inset-bottom), 18px)',
-            background: chromeTheme.dark ? '#2C2C2E' : '#FFFFFF',
+            background: sheetCard,
             color: chromeTheme.text,
             boxShadow: `0 20px 44px -16px rgba(0,0,0,.45), inset 0 0 0 1px ${chromeTheme.border}`
           }}
@@ -1462,7 +1506,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
             onClick={(e) => e.stopPropagation()}
             className="anim-sheet w-full max-w-xl mx-auto rounded-t-[28px] px-4 pt-3 safe-pb flex flex-col"
             style={{
-              background: chromeTheme.dark ? '#1C1C1E' : '#F2F2F7',
+              background: sheetBg,
               maxHeight: '78vh',
               boxShadow: '0 -12px 36px rgba(0,0,0,0.28)'
             }}
@@ -1483,7 +1527,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                     type="button"
                     onClick={() => setActiveSheet(null)}
                     className="w-7 h-7 rounded-full flex items-center justify-center cursor-pointer"
-                    style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff', color: chromeTheme.muted }}
+                    style={{ background: sheetCard, color: chromeTheme.muted }}
                   >
                     <X size={15} />
                   </button>
@@ -1492,7 +1536,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                 {/* Brightness */}
                 <div
                   className="rounded-2xl px-3.5 py-2.5 flex items-center gap-3"
-                  style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                  style={{ background: sheetCard }}
                 >
                   <Sun size={15} style={{ color: chromeTheme.muted }} />
                   <input
@@ -1514,7 +1558,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                     {/* PDF Layout */}
                     <div
                       className="rounded-2xl p-1 grid grid-cols-2 gap-1"
-                      style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                      style={{ background: sheetCard }}
                     >
                       {(['single', 'scroll'] as const).map((m) => (
                         <button
@@ -1561,7 +1605,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                       type="button"
                       onClick={() => updateSettings({ pdfCropMargins: !settings.pdfCropMargins })}
                       className="w-full rounded-2xl px-3.5 py-3 flex items-center justify-between cursor-pointer text-left"
-                      style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                      style={{ background: sheetCard }}
                     >
                       <div className="flex items-center gap-2.5">
                         <Crop size={16} style={{ color: chromeTheme.accent }} />
@@ -1588,7 +1632,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                     {/* PDF Zoom */}
                     <div
                       className="rounded-2xl p-3"
-                      style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                      style={{ background: sheetCard }}
                     >
                       <div className="text-[11px] font-medium mb-2" style={{ color: chromeTheme.muted }}>
                         Page Zoom
@@ -1626,7 +1670,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                           </div>
                           <div
                             className="rounded-2xl p-1 grid grid-cols-2 gap-1"
-                            style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                            style={{ background: sheetCard }}
                           >
                             {(['paged', 'scroll'] as const).map((m) => (
                               <button
@@ -1680,7 +1724,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                     {/* Font Size */}
                     <div
                       className="rounded-2xl p-2 grid grid-cols-2 gap-2"
-                      style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                      style={{ background: sheetCard }}
                     >
                       <button
                         type="button"
@@ -1703,7 +1747,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                     {/* Typeface */}
                     <div
                       className="rounded-2xl p-2.5"
-                      style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                      style={{ background: sheetCard }}
                     >
                       <div className="grid grid-cols-2 gap-1.5">
                         {(Object.keys(FONT_MAP) as FontFamilyId[]).map((fid) => (
@@ -1728,7 +1772,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                     <div className="grid grid-cols-2 gap-2">
                       <div
                         className="rounded-2xl p-2.5"
-                        style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                        style={{ background: sheetCard }}
                       >
                         <div className="text-[11px] font-medium mb-1.5" style={{ color: chromeTheme.muted }}>
                           Spacing
@@ -1753,7 +1797,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                       </div>
                       <div
                         className="rounded-2xl p-2.5"
-                        style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                        style={{ background: sheetCard }}
                       >
                         <div className="text-[11px] font-medium mb-1.5" style={{ color: chromeTheme.muted }}>
                           Margins
@@ -1799,7 +1843,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                     type="button"
                     onClick={() => setActiveSheet(null)}
                     className="w-7 h-7 rounded-full flex items-center justify-center cursor-pointer"
-                    style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff', color: chromeTheme.muted }}
+                    style={{ background: sheetCard, color: chromeTheme.muted }}
                   >
                     <X size={15} />
                   </button>
@@ -1820,7 +1864,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                       onClick={() => setTocTab(t.id)}
                       className="py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
                       style={{
-                        background: tocTab === t.id ? (chromeTheme.dark ? '#2C2C2E' : '#fff') : 'transparent',
+                        background: tocTab === t.id ? (sheetCard) : 'transparent',
                         color: tocTab === t.id ? chromeTheme.text : chromeTheme.muted
                       }}
                     >
@@ -1847,7 +1891,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                               }}
                               className="rounded-xl p-3 text-left cursor-pointer"
                               style={{
-                                background: chromeTheme.dark ? '#2C2C2E' : '#fff',
+                                background: sheetCard,
                                 border: `1.5px solid ${active ? chromeTheme.accent : chromeTheme.border}`
                               }}
                             >
@@ -1879,7 +1923,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                           className="w-full text-left px-3.5 py-3 rounded-2xl flex items-center justify-between gap-2 cursor-pointer"
                           style={{
                             paddingLeft: 14 + Math.min(ch.depth ?? 0, 4) * 12,
-                            background: chromeTheme.dark ? '#2C2C2E' : '#fff',
+                            background: sheetCard,
                             border: `1px solid ${doc.currentChapter === idx ? chromeTheme.accent : chromeTheme.border}`
                           }}
                         >
@@ -1915,7 +1959,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                       <div
                         className="rounded-2xl p-6 text-center text-xs"
                         style={{
-                          background: chromeTheme.dark ? '#2C2C2E' : '#fff',
+                          background: sheetCard,
                           color: chromeTheme.muted
                         }}
                       >
@@ -1931,7 +1975,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                             setActiveSheet(null);
                           }}
                           className="rounded-2xl p-3.5 flex items-start justify-between gap-2 cursor-pointer"
-                          style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                          style={{ background: sheetCard }}
                         >
                           <div className="min-w-0">
                             <div className="text-xs font-semibold" style={{ color: chromeTheme.text }}>
@@ -1960,7 +2004,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                       <div
                         className="rounded-2xl p-6 text-center text-xs"
                         style={{
-                          background: chromeTheme.dark ? '#2C2C2E' : '#fff',
+                          background: sheetCard,
                           color: chromeTheme.muted
                         }}
                       >
@@ -1983,7 +2027,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                             setActiveSheet(null);
                           }}
                           className="rounded-2xl p-3.5 cursor-pointer"
-                          style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                          style={{ background: sheetCard }}
                         >
                           <p
                             className="font-ios-serif text-xs leading-relaxed"
@@ -2020,7 +2064,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                     type="button"
                     onClick={() => setActiveSheet(null)}
                     className="w-7 h-7 rounded-full flex items-center justify-center cursor-pointer"
-                    style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff', color: chromeTheme.muted }}
+                    style={{ background: sheetCard, color: chromeTheme.muted }}
                   >
                     <X size={15} />
                   </button>
@@ -2029,7 +2073,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                 <div
                   className="flex items-center gap-2 rounded-xl px-3 py-2 mb-3 shrink-0"
                   style={{
-                    background: chromeTheme.dark ? '#2C2C2E' : '#fff',
+                    background: sheetCard,
                     border: `1px solid ${chromeTheme.border}`
                   }}
                 >
@@ -2065,7 +2109,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                           setActiveSheet(null);
                         }}
                         className="w-full text-left rounded-2xl p-3 cursor-pointer"
-                        style={{ background: chromeTheme.dark ? '#2C2C2E' : '#fff' }}
+                        style={{ background: sheetCard }}
                       >
                         <div className="text-[11px] font-semibold mb-1" style={{ color: chromeTheme.accent }}>
                           {m.label}
@@ -2103,7 +2147,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                   <div
                     className="rounded-xl p-2.5 font-ios-serif text-xs line-clamp-3"
                     style={{
-                      background: chromeTheme.dark ? '#2C2C2E' : '#fff',
+                      background: sheetCard,
                       color: chromeTheme.muted,
                       borderLeft: `3px solid ${chromeTheme.accent}`
                     }}
@@ -2118,7 +2162,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                   placeholder="Write your reflection or note…"
                   className="w-full rounded-xl p-3 text-sm outline-none resize-none"
                   style={{
-                    background: chromeTheme.dark ? '#2C2C2E' : '#fff',
+                    background: sheetCard,
                     color: chromeTheme.text,
                     border: `1px solid ${chromeTheme.border}`
                   }}

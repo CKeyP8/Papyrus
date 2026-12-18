@@ -6,7 +6,7 @@ import { LibraryView } from './components/LibraryView';
 import { ReaderView } from './components/ReaderView';
 import { importArticleFromUrl } from './core/linkAdapters';
 import { usePapyrusStore } from './core/store';
-import { READING_THEMES } from './core/themes';
+import { PDF_FILTERS, READING_THEMES } from './core/themes';
 
 export function App() {
   const {
@@ -29,14 +29,28 @@ export function App() {
     hydrate();
   }, [hydrate]);
 
-  // Keep iOS PWA status-bar / theme-color meta synced with current reading theme
+  const sheet = useShelves((s) => s.sheet);
+  const activeDoc = documents.find((d) => d.id === activeDocId) || null;
+  const theme = READING_THEMES[settings.theme];
+  const isPdfReader = view === 'reader' && activeDoc?.kind === 'pdf';
+  const pdfPalette = PDF_FILTERS[settings.pdfFilter];
+  // Follow the active reading theme across the whole frontend; PDF reader uses its own filter palette.
+  const inReader = view === 'reader' && Boolean(activeDoc);
+  const dark = isPdfReader ? pdfPalette.dark : theme.dark;
+  const isSepia = isPdfReader ? settings.pdfFilter === 'sepia' : settings.theme === 'sepia';
+  const isOled = isPdfReader ? settings.pdfFilter === 'oled' : settings.theme === 'oled';
+  const pageBg = inReader ? (isPdfReader ? pdfPalette.backdrop : theme.bg) : theme.libraryBg;
+
+  // Keep iOS Safari / standalone PWA status bar, bottom safe area, and theme-color synced with current theme.
   useEffect(() => {
-    const theme = READING_THEMES[settings.theme];
     const meta = document.getElementById('theme-color-meta');
     if (meta) {
-      meta.setAttribute('content', view === 'reader' ? theme.bg : '#F7F4EE');
+      meta.setAttribute('content', pageBg);
     }
-  }, [settings.theme, view]);
+    document.documentElement.style.backgroundColor = pageBg;
+    document.body.style.backgroundColor = pageBg;
+    document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+  }, [pageBg, dark]);
 
   // Handle Apple Shortcut deep-link: ?add=<encoded_url>
   useEffect(() => {
@@ -63,16 +77,10 @@ export function App() {
       });
   }, [hydrated]);
 
-  const sheet = useShelves((s) => s.sheet);
-  // The library is always light; sheets only turn dark inside a dark reading theme.
-  const dark = view === 'reader' && (settings.theme === 'quiet' || settings.theme === 'oled');
-  const activeDoc = documents.find((d) => d.id === activeDocId) || null;
-  const theme = READING_THEMES[settings.theme];
-
   if (!hydrated) {
     return (
       <div
-        className="h-full flex flex-col items-center justify-center gap-3"
+        className="fixed inset-0 flex flex-col items-center justify-center gap-3"
         style={{ background: '#F7F4EE', color: '#151922' }}
       >
         <img src="./icons/icon-192.png" alt="Papyrus" className="w-16 h-16 rounded-2xl" />
@@ -83,16 +91,17 @@ export function App() {
 
   return (
     <div
-      className="h-full w-full relative overflow-hidden"
+      className="fixed inset-0 overflow-hidden"
       style={
         {
-          '--back': dark ? '#17171a' : '#F7F4EE',
-          '--panel': dark ? '#27272b' : '#FFF',
-          '--stroke': dark ? '#ffffff24' : 'rgba(21,25,34,0.08)',
-          '--blue': dark ? '#8FB6E0' : '#2D5A8C',
-          '--tint': dark ? '#8fb6e036' : 'rgba(45,90,140,0.09)',
-          '--dim': dark ? '#b6b6bf' : '#7E828B',
-          color: dark ? '#fff' : '#151922'
+          background: pageBg,
+          '--back': isOled ? '#121214' : dark ? '#17171a' : isSepia ? '#EFE5D1' : '#F7F4EE',
+          '--panel': isOled ? '#1C1C1E' : dark ? '#27272b' : isSepia ? '#FBF6EC' : '#FFF',
+          '--stroke': dark ? '#ffffff24' : isSepia ? 'rgba(92,69,43,0.14)' : 'rgba(21,25,34,0.08)',
+          '--blue': dark ? '#8FB6E0' : isSepia ? '#B5651D' : '#2D5A8C',
+          '--tint': dark ? '#8fb6e036' : isSepia ? 'rgba(181,101,29,0.12)' : 'rgba(45,90,140,0.09)',
+          '--dim': dark ? '#b6b6bf' : isSepia ? '#7B6855' : '#7E828B',
+          color: dark ? '#fff' : isSepia ? '#3B2F23' : '#151922'
         } as React.CSSProperties
       }
     >

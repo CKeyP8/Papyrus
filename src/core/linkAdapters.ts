@@ -1,11 +1,20 @@
 import { Readability } from '@mozilla/readability';
+import { sanitizeCoverUrl } from '../platform/cover';
 import type { CommentItem, PapyrusDocument, PlatformSource, TextParagraph } from './types';
 
 export function detectPlatform(rawUrl: string): PlatformSource {
   try {
     const u = new URL(rawUrl);
     const host = u.hostname.replace(/^www\./, '').toLowerCase();
-    if (host === 'x.com' || host === 'twitter.com' || host.endsWith('.twitter.com') || host === 'fxtwitter.com' || host === 'vxtwitter.com') {
+    if (
+      host === 'x.com' ||
+      host === 'mobile.x.com' ||
+      host === 'twitter.com' ||
+      host.endsWith('.twitter.com') ||
+      host === 'fxtwitter.com' ||
+      host === 'vxtwitter.com' ||
+      host === 'fixupx.com'
+    ) {
       return 'x';
     }
     if (host === 'reddit.com' || host.endsWith('.reddit.com') || host === 'redd.it') {
@@ -65,10 +74,13 @@ function htmlToParagraphs(html: string, idPrefix: string): TextParagraph[] {
   return out;
 }
 
+const TINY_IMAGE_PATTERN =
+  /(?:resize:fill:(?:16|24|32|36|40|48):|\/w_(?:16|24|32|36|40|48),|[?&](?:w|width|s)=(?:16|24|32|36|40|48)(?:&|$))/i;
+
 function normalizeImageUrl(raw: unknown, pageUrl?: string): string | undefined {
   if (typeof raw !== 'string') return undefined;
   let cleaned = raw.trim().replace(/&amp;/g, '&');
-  if (!cleaned || cleaned.startsWith('data:')) return undefined;
+  if (!cleaned || cleaned.startsWith('data:') || cleaned.startsWith('blob:')) return undefined;
   if (cleaned.startsWith('//')) cleaned = `https:${cleaned}`;
   if (!/^https?:\/\//i.test(cleaned)) {
     if (!pageUrl) return undefined;
@@ -78,18 +90,30 @@ function normalizeImageUrl(raw: unknown, pageUrl?: string): string | undefined {
       return undefined;
     }
   }
-  const lower = cleaned.toLowerCase();
+  const safe = sanitizeCoverUrl(cleaned);
+  if (!safe) return undefined;
+  const lower = safe.toLowerCase();
   if (
     lower.endsWith('.svg') ||
     lower.includes('.svg?') ||
     lower.includes('favicon') ||
+    lower.includes('apple-touch-icon') ||
     lower.includes('/emoji/') ||
+    lower.includes('twemoji') ||
+    lower.includes('gravatar.com/avatar') ||
+    lower.includes('profile_images') ||
     lower.includes('1x1') ||
-    lower.includes('pixel.gif')
+    lower.includes('pixel.gif') ||
+    lower.includes('spacer.gif') ||
+    lower.includes('blank.gif') ||
+    lower.includes('doubleclick.net') ||
+    lower.includes('scorecardresearch') ||
+    lower.includes('googlesyndication') ||
+    TINY_IMAGE_PATTERN.test(safe)
   ) {
     return undefined;
   }
-  return cleaned;
+  return safe;
 }
 
 /**
@@ -97,23 +121,42 @@ function normalizeImageUrl(raw: unknown, pageUrl?: string): string | undefined {
  * to capture 16:9 og:image / twitter:image hero covers for Medium, Substack, blogs, and news.
  */
 async function fetchOgCoverFallback(targetUrl: string): Promise<string | undefined> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 5500);
   try {
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 5500);
     const res = await fetch(
       `https://api.microlink.io/?url=${encodeURIComponent(targetUrl)}&audio=false&video=false&iframe=false`,
       { signal: controller.signal }
     );
-    window.clearTimeout(timeout);
     if (!res.ok) return undefined;
     const json = await res.json().catch(() => null);
-    return (
-      normalizeImageUrl(json?.data?.image?.url, targetUrl) ||
-      normalizeImageUrl(json?.data?.logo?.url, targetUrl)
-    );
+    const img = json?.data?.image;
+    if (img?.url && (typeof img.width !== 'number' || img.width >= 100) && (typeof img.height !== 'number' || img.height >= 80)) {
+      const norm = normalizeImageUrl(img.url, targetUrl);
+      if (norm) return norm;
+    }
+    const logo = json?.data?.logo;
+    if (logo?.url && typeof logo.width === 'number' && typeof logo.height === 'number' && logo.width >= 200 && logo.height >= 120) {
+      return normalizeImageUrl(logo.url, targetUrl);
+    }
+    return undefined;
   } catch {
     return undefined;
+  } finally {
+    window.clearTimeout(timeout);
   }
+}
+
+function firstSrcsetUrl(srcset: string | null): string | null {
+  if (!srcset) return null;
+  let best: { url: string; score: number } | null = null;
+  for (const part of srcset.split(',')) {
+    const [url, desc] = part.trim().split(/\s+/);
+    if (!url) continue;
+    const score = desc?.endsWith('w') ? parseInt(desc, 10) || 0 : desc?.endsWith('x') ? (parseFloat(desc) || 1) * 400 : 100;
+    if (!best || score > best.score) best = { url, score };
+  }
+  return best?.url ?? null;
 }
 
 function extractOgImage(doc: Document, pageUrl?: string): string | undefined {
@@ -130,9 +173,17 @@ function extractOgImage(doc: Document, pageUrl?: string): string | undefined {
     const norm = normalizeImageUrl(val, pageUrl);
     if (norm) return norm;
   }
-  // Fallback to first substantial content image in DOM
+  // Fallback to first substantial content image in DOM (skipping tiny icons/avatars/trackers)
   for (const img of Array.from(doc.querySelectorAll('article img, main img, img'))) {
-    const src = img.getAttribute('src') || img.getAttribute('data-src');
+    const w = Number(img.getAttribute('width') || '0');
+    const h = Number(img.getAttribute('height') || '0');
+    if ((w > 0 && w < 120) || (h > 0 && h < 80)) continue;
+    const src =
+      firstSrcsetUrl(img.getAttribute('srcset') || img.getAttribute('data-srcset')) ||
+      img.getAttribute('data-src') ||
+      img.getAttribute('data-lazy-src') ||
+      img.getAttribute('data-original') ||
+      img.getAttribute('src');
     const norm = normalizeImageUrl(src, pageUrl);
     if (norm) return norm;
   }
@@ -140,7 +191,7 @@ function extractOgImage(doc: Document, pageUrl?: string): string | undefined {
 }
 
 function parseTweetId(rawUrl: string): { user: string; id: string } | null {
-  const match = rawUrl.match(/(?:x\.com|twitter\.com|fxtwitter\.com|vxtwitter\.com)\/([^/?#]+)\/status\/(\d+)/i);
+  const match = rawUrl.match(/(?:(?:mobile\.)?x\.com|(?:mobile\.)?twitter\.com|fxtwitter\.com|vxtwitter\.com|fixupx\.com)\/([^/?#]+)\/status\/(\d+)/i);
   if (!match) return null;
   return { user: match[1], id: match[2] };
 }
@@ -153,6 +204,11 @@ async function fetchXDirect(rawUrl: string, idPrefix: string): Promise<PapyrusDo
   const info = parseTweetId(rawUrl);
   if (!info) throw new Error('Could not recognize an X post URL (expected x.com/user/status/...).');
 
+  interface FxMediaEntity {
+    url?: string;
+    type?: string;
+    media_info?: { original_img_url?: string; url?: string; preview_image_url?: string };
+  }
   interface FxTweet {
     id?: string;
     text?: string;
@@ -166,8 +222,15 @@ async function fetchXDirect(rawUrl: string, idPrefix: string): Promise<PapyrusDo
       external?: { thumbnail_url?: string; url?: string };
       all?: { url?: string; thumbnail_url?: string; type?: string }[];
     };
-    article?: { title?: string; preview_text?: string; cover_media?: { media_info?: { original_img_url?: string } }; content?: { blocks?: { text?: string; type?: string }[] } };
-    quote?: { text?: string; author?: { name?: string; screen_name?: string }; media?: { photos?: { url: string }[] } };
+    media_entities?: FxMediaEntity[] | Record<string, FxMediaEntity>;
+    article?: {
+      title?: string;
+      preview_text?: string;
+      cover_media?: { url?: string; media_info?: { original_img_url?: string; url?: string } };
+      media_entities?: FxMediaEntity[] | Record<string, FxMediaEntity>;
+      content?: { blocks?: { text?: string; type?: string }[] };
+    };
+    quote?: { text?: string; author?: { name?: string; screen_name?: string }; media?: { photos?: { url: string }[]; videos?: { thumbnail_url?: string }[] } };
   }
 
   const fetchOne = async (user: string, id: string): Promise<FxTweet> => {
@@ -205,11 +268,46 @@ async function fetchXDirect(rawUrl: string, idPrefix: string): Promise<PapyrusDo
   // Check if it's an X Article first
   const article = chain[0].article || head.article;
   const paragraphs: TextParagraph[] = [];
-  let coverImage: string | undefined;
 
-  if (article?.cover_media?.media_info?.original_img_url) {
-    coverImage = article.cover_media.media_info.original_img_url;
-  }
+  const entityList = (raw?: FxMediaEntity[] | Record<string, FxMediaEntity>): FxMediaEntity[] =>
+    !raw ? [] : Array.isArray(raw) ? raw : Object.values(raw);
+
+  const pickXCover = (): string | undefined => {
+    const candidates: unknown[] = [
+      article?.cover_media?.media_info?.original_img_url,
+      article?.cover_media?.media_info?.url,
+      article?.cover_media?.url,
+      ...entityList(article?.media_entities).flatMap((m) => [
+        m?.media_info?.original_img_url,
+        m?.media_info?.preview_image_url,
+        m?.media_info?.url,
+        m?.type === 'photo' || m?.type === 'image' ? m.url : undefined
+      ]),
+      ...chain.flatMap((tw) => [
+        ...(tw.media?.photos || []).map((p) => p.url),
+        ...(tw.media?.videos || []).map((v) => v.thumbnail_url),
+        tw.media?.external?.thumbnail_url,
+        ...(tw.media?.all || []).flatMap((m) => [
+          m.thumbnail_url,
+          m.type === 'photo' || m.type === 'image' ? m.url : undefined
+        ]),
+        ...entityList(tw.media_entities).flatMap((m) => [
+          m?.media_info?.original_img_url,
+          m?.media_info?.preview_image_url,
+          m?.media_info?.url
+        ]),
+        ...(tw.quote?.media?.photos || []).map((p) => p.url),
+        ...(tw.quote?.media?.videos || []).map((v) => v.thumbnail_url)
+      ])
+    ];
+    for (const c of candidates) {
+      const norm = normalizeImageUrl(c, rawUrl);
+      if (norm) return norm;
+    }
+    return undefined;
+  };
+
+  let coverImage: string | undefined = pickXCover();
 
   if (article?.content?.blocks && article.content.blocks.length > 0) {
     article.content.blocks.forEach((b, idx) => {
@@ -238,27 +336,16 @@ async function fetchXDirect(rawUrl: string, idPrefix: string): Promise<PapyrusDo
 
       const photos = tw.media?.photos || [];
       photos.forEach((ph, pi) => {
-        if (!coverImage) coverImage = ph.url;
+        const safePhoto = normalizeImageUrl(ph.url, rawUrl);
+        if (!safePhoto) return;
+        if (!coverImage) coverImage = safePhoto;
         paragraphs.push({
           id: `${idPrefix}-t${idx}-img${pi}`,
           text: ph.altText || '',
-          imageUrl: ph.url,
+          imageUrl: safePhoto,
           imageCaption: ph.altText || undefined
         });
       });
-
-      if (!coverImage && tw.media?.videos?.[0]?.thumbnail_url) {
-        coverImage = normalizeImageUrl(tw.media.videos[0].thumbnail_url);
-      }
-      if (!coverImage && tw.media?.external?.thumbnail_url) {
-        coverImage = normalizeImageUrl(tw.media.external.thumbnail_url);
-      }
-      if (!coverImage && tw.media?.all?.[0]) {
-        coverImage = normalizeImageUrl(tw.media.all[0].thumbnail_url || tw.media.all[0].url);
-      }
-      if (!coverImage && tw.quote?.media?.photos?.[0]?.url) {
-        coverImage = normalizeImageUrl(tw.quote.media.photos[0].url);
-      }
 
       if (tw.quote?.text) {
         const qAuthor = tw.quote.author?.screen_name ? `@${tw.quote.author.screen_name}` : 'Quoted post';
@@ -669,13 +756,19 @@ export async function importArticleFromUrl(
     ogCoverFallback || normalizeImageUrl(jinaData?.data?.image, normalizedUrl);
 
   if (!coverImage && jinaData?.data?.images && typeof jinaData.data.images === 'object') {
-    for (const urlVal of Object.values(jinaData.data.images as Record<string, unknown>)) {
+    const entries = Object.entries(jinaData.data.images as Record<string, unknown>);
+    const lowPriority: string[] = [];
+    for (const [label, urlVal] of entries) {
       const candidate = normalizeImageUrl(urlVal, normalizedUrl);
-      if (candidate) {
+      if (!candidate) continue;
+      if (/\b(?:avatar|icon|logo|badge|profile|headshot)\b/i.test(label)) {
+        lowPriority.push(candidate);
+      } else {
         coverImage = candidate;
         break;
       }
     }
+    if (!coverImage && lowPriority.length > 0) coverImage = lowPriority[0];
   }
   if (!coverImage) {
     const allMdImages = contentText.matchAll(/!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/g);

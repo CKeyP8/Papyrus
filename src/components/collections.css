@@ -274,6 +274,10 @@
   right: 82px;
   top: 16px;
 }
+.shelf-item:has(.book-cover:not(.is-wide) .cover-badge) .shelf-new {
+  left: 10px;
+  top: 35px;
+}
 .shelf-progress {
   height: 3px;
   margin-top: 7px;

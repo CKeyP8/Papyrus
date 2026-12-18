@@ -88,6 +88,55 @@ async function handleReddit(targetUrl) {
   });
 }
 
+function isBlockedHost(hostname) {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (h === 'localhost' || h === '::1' || h === '0.0.0.0' || h.endsWith('.local') || h.endsWith('.internal')) {
+    return true;
+  }
+  const m = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return a === 10 || a === 127 || (a === 169 && b === 254) || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
+}
+
+async function handleImageProxy(targetUrl) {
+  let parsed;
+  try {
+    parsed = new URL(targetUrl);
+  } catch {
+    return jsonResponse({ error: 'Invalid image URL' }, 400);
+  }
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || isBlockedHost(parsed.hostname)) {
+    return jsonResponse({ error: 'Image URL not allowed' }, 400);
+  }
+  const res = await fetch(targetUrl, {
+    redirect: 'follow',
+    headers: {
+      'User-Agent':
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+      Accept: 'image/avif,image/webp,image/*,*/*;q=0.8'
+    }
+  });
+  if (!res.ok) return new Response('Upstream image error', { status: res.status, headers: CORS_HEADERS });
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.toLowerCase().startsWith('image/')) {
+    return jsonResponse({ error: 'URL did not return an image' }, 415);
+  }
+  const len = Number(res.headers.get('content-length') || '0');
+  if (len > 10 * 1024 * 1024) {
+    return jsonResponse({ error: 'Image too large' }, 413);
+  }
+  return new Response(res.body, {
+    status: 200,
+    headers: {
+      ...CORS_HEADERS,
+      'Content-Type': contentType,
+      'Cache-Control': 'public, max-age=86400',
+      'X-Content-Type-Options': 'nosniff'
+    }
+  });
+}
+
 async function handleWeb(targetUrl) {
   const res = await fetch(targetUrl, {
     redirect: 'follow',
@@ -109,6 +158,15 @@ export default {
     }
 
     const reqUrl = new URL(request.url);
+    const imgTarget = reqUrl.searchParams.get('img');
+    if (imgTarget) {
+      try {
+        return await handleImageProxy(imgTarget);
+      } catch (err) {
+        return jsonResponse({ error: err instanceof Error ? err.message : 'Image proxy failed' }, 502);
+      }
+    }
+
     const target = reqUrl.searchParams.get('url');
     if (!target || !/^https?:\/\//i.test(target)) {
       return jsonResponse({ error: 'Provide ?url=https://...' }, 400);

@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { usePapyrusStore } from '../core/store';
 import type { PapyrusDocument, PlatformSource } from '../core/types';
+import { coverImageCandidates } from '../platform/cover';
 import { GenerativeCover, coverPalette } from './GenerativeCover';
 
 export interface PlatformVisualMeta {
@@ -113,6 +115,69 @@ export const PlatformGlyph: React.FC<{
   );
 };
 
+interface ImageLoadState {
+  key: string;
+  attempt: number;
+  loaded: { width: number; height: number } | null;
+}
+
+/**
+ * Loads a cover image with ordered fallbacks (no-referrer, default referrer, optional worker proxy),
+ * rejects tiny tracking pixels on remote URLs, and retries once the browser regains connectivity.
+ */
+export function useResilientImage(rawSrc?: string) {
+  const workerUrl = usePapyrusStore((s) => s.settings.workerUrl);
+  const candidates = useMemo(() => coverImageCandidates(rawSrc, workerUrl), [rawSrc, workerUrl]);
+  const key = `${rawSrc || ''}|${workerUrl || ''}`;
+  const [state, setState] = useState<ImageLoadState>({ key, attempt: 0, loaded: null });
+  const imgRef = useRef<HTMLImageElement | null>(null);
+
+  const attempt = state.key === key ? state.attempt : 0;
+  const loaded = state.key === key ? state.loaded : null;
+  const active = candidates[attempt] ?? null;
+
+  const advance = () => {
+    setState((prev) => {
+      const cur = prev.key === key ? prev.attempt : 0;
+      return { key, attempt: cur + 1, loaded: null };
+    });
+  };
+
+  const inspect = (el: HTMLImageElement, src: string) => {
+    const isRemote = /^https?:\/\//i.test(src);
+    const min = isRemote ? 48 : 1;
+    if (el.naturalWidth < min || el.naturalHeight < min) {
+      advance();
+      return;
+    }
+    setState({ key, attempt, loaded: { width: el.naturalWidth, height: el.naturalHeight } });
+  };
+
+  useEffect(() => {
+    const el = imgRef.current;
+    if (!el || !active || !el.complete || loaded) return;
+    inspect(el, active.src);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, attempt, active?.src]);
+
+  useEffect(() => {
+    if (active || candidates.length === 0) return;
+    const onOnline = () => setState({ key, attempt: 0, loaded: null });
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [active, candidates.length, key]);
+
+  return {
+    imgRef,
+    active,
+    loaded,
+    onLoad: (e: React.SyntheticEvent<HTMLImageElement>) => {
+      if (active) inspect(e.currentTarget, active.src);
+    },
+    onError: advance
+  };
+}
+
 /**
  * SmartBookCover:
  * Uses the original post/book/PDF cover when present and loadable. Otherwise shows a
@@ -124,30 +189,34 @@ export const SmartBookCover: React.FC<{
   compact?: boolean;
   wide?: boolean;
 }> = ({ doc, compact = false, wide = false }) => {
-  const [failedSource, setFailedSource] = useState<string>();
   const meta = PLATFORM_META[doc.platform];
-  const source = doc.coverImage;
-  const showOriginal = Boolean(source && doc.hasOriginalCover && source !== failedSource);
-  // One fitted image remains mounted from first paint through all resizes.
-  const plate = (
-    <img
-      src={source}
-      alt={compact ? '' : doc.title}
-      referrerPolicy="no-referrer"
-      className="absolute inset-0 w-full h-full object-contain"
-      onError={() => setFailedSource(source)}
-    />
+  const { imgRef, active, loaded, onLoad, onError } = useResilientImage(
+    doc.hasOriginalCover ? doc.coverImage : undefined
   );
-  const background = doc.coverTone || '#18202c';
-  const shape = wide ? 'aspect-video rounded-[14px]' : `aspect-[2/3] ${compact ? 'rounded-[4px]' : 'rounded-[5px_9px_9px_5px]'}`;
+  const showOriginal = Boolean(active);
+  const isArticle = doc.kind === 'article';
+  const ratio = loaded ? loaded.width / loaded.height : null;
+  const useContain = !isArticle
+    ? true
+    : wide
+      ? Boolean(ratio !== null && ratio < 1.15)
+      : ratio === null || ratio > 1.15;
+  const showBlurredBackdrop = Boolean(showOriginal && isArticle && useContain && loaded && !doc.coverTone);
   const palette = coverPalette(doc.title);
+  const background = doc.coverTone || palette.bg;
+  const shape = wide ? 'aspect-video rounded-[14px]' : `aspect-[2/3] ${compact ? 'rounded-[4px]' : 'rounded-[5px_9px_9px_5px]'}`;
+  const isIconWordmark = doc.platform === 'x';
   const badge = (
     <span
-      className="absolute left-2 top-2 z-10 inline-flex items-center gap-1 px-2 py-[3px] rounded-full text-[10px] font-semibold font-ui"
+      className={`cover-badge absolute left-2 top-2 z-10 inline-flex items-center justify-center gap-1 rounded-full text-[10px] font-semibold font-ui ${
+        isIconWordmark ? 'w-[22px] h-[22px] p-0' : 'px-2 py-[3px]'
+      }`}
       style={{ background: 'rgba(0,0,0,.5)', color: '#fff', backdropFilter: 'blur(10px)', WebkitBackdropFilter: 'blur(10px)' }}
+      aria-label={isIconWordmark ? meta.label : undefined}
+      title={meta.label}
     >
-      {meta.svgPath && <PlatformGlyph platform={doc.platform} size={9} color="#fff" />}
-      {meta.label}
+      {meta.svgPath && <PlatformGlyph platform={doc.platform} size={isIconWordmark ? 10 : 9} color="#fff" />}
+      {!isIconWordmark && meta.label}
     </span>
   );
 
@@ -156,12 +225,36 @@ export const SmartBookCover: React.FC<{
       className={`book-cover ${wide ? 'is-wide' : ''} w-full ${shape} relative overflow-hidden`}
       style={{ background: showOriginal ? background : palette.bg }}
     >
-      {showOriginal ? plate : <GenerativeCover seed={doc.title} wide={wide} />}
-      {!compact && (wide || doc.kind === 'article') && badge}
+      {showOriginal && active ? (
+        <>
+          {showBlurredBackdrop && (
+            <img
+              src={active.src}
+              alt=""
+              aria-hidden="true"
+              referrerPolicy={active.referrerPolicy}
+              className="absolute inset-0 w-full h-full object-cover blur-xl scale-125 brightness-[0.45] pointer-events-none"
+            />
+          )}
+          <img
+            ref={imgRef}
+            key={`${active.src}|${active.referrerPolicy}`}
+            src={active.src}
+            alt={compact ? '' : doc.title}
+            referrerPolicy={active.referrerPolicy}
+            className={`absolute inset-0 w-full h-full ${useContain ? 'object-contain' : 'object-cover'}`}
+            onLoad={onLoad}
+            onError={onError}
+          />
+        </>
+      ) : (
+        <GenerativeCover seed={doc.title} wide={wide} />
+      )}
+      {!compact && (wide || isArticle) && badge}
       {!compact && !showOriginal && !wide && (
         <div className="absolute inset-0 z-[5] flex flex-col justify-between p-2.5 pl-3.5" style={{ color: palette.fg }}>
           <span className="text-[8.5px] font-semibold uppercase tracking-[.14em] opacity-75 font-ui">
-            {doc.kind === 'article' ? '' : meta.label}
+            {isArticle ? '' : meta.label}
           </span>
           <span>
             <span className="block font-display font-bold text-[14px] leading-[1.15] line-clamp-4">{doc.title}</span>

@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useId, useMemo } from 'react';
 
 /**
  * Default cover for items without an image: a quiet geometric pattern seeded by the
@@ -67,7 +67,8 @@ export const GenerativeCover: React.FC<{ seed: string; wide?: boolean }> = ({ se
     }
     return { p, w, h, out };
   }, [seed, wide]);
-  const id = 'fade' + (hash(seed) % 100000);
+  const uid = useId();
+  const id = `fade-${uid.replace(/[^a-zA-Z0-9_-]/g, '')}`;
   return (
     <svg
       viewBox={`0 0 ${shapes.w} ${shapes.h}`}
