@@ -100,6 +100,17 @@ export const storageAdapter = {
     await db.put('documents', doc);
   },
 
+  /** Merge with the stored row inside one transaction so that cover repairs
+   * and edits to a saved article cannot overwrite one another or undo deletion. */
+  async updateDocument(id: string, fields: Partial<Omit<PapyrusDocument, 'id'>>): Promise<boolean> {
+    const db = await getDb();
+    const tx = db.transaction('documents', 'readwrite');
+    const doc = await tx.store.get(id);
+    if (doc) await tx.store.put({ ...doc, ...fields });
+    await tx.done;
+    return Boolean(doc);
+  },
+
   async deleteDocument(id: string): Promise<void> {
     const db = await getDb();
     await db.delete('documents', id);

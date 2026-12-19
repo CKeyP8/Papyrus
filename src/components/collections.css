@@ -278,6 +278,19 @@
   left: 10px;
   top: 35px;
 }
+.find-cover {
+  color: var(--blue);
+  background: var(--tint);
+  margin-top: 6px;
+  padding: 5px 9px;
+  border-radius: 18px;
+  font-size: 11.5px;
+  font-weight: 620;
+}
+.find-cover + small {
+  display: block;
+  margin-top: 4px;
+}
 .shelf-progress {
   height: 3px;
   margin-top: 7px;

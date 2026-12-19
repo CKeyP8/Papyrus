@@ -19,33 +19,27 @@ import { usePapyrusStore } from '../core/store';
 import { useShelves, toggle, type Collection } from '../core/shelves';
 import type { PapyrusDocument } from '../core/types';
 import { SmartBookCover } from './PlatformLogo';
-import { importArticleFromUrl } from '../core/linkAdapters';
-import { prepareCover } from '../platform/cover';
+import { refreshArticleCover } from '../core/articleCovers';
 import './collections.css';
 
 function FindCover({ doc, inMenu = false }: { doc: PapyrusDocument; inMenu?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   if (doc.kind !== 'article' || !doc.sourceUrl) return null;
-  const source = doc.sourceUrl;
   const refresh = async () => {
-    const { settings, updateCover, showToast } = usePapyrusStore.getState();
+    const { showToast } = usePapyrusStore.getState();
     setBusy(true);
     setProblem('');
     try {
-      const fresh = await importArticleFromUrl(source, settings.workerUrl);
-      await prepareCover(fresh, settings.workerUrl);
-      if (!fresh.coverImage || !fresh.hasOriginalCover) throw new Error('No cover found');
-      if (doc.coverImage?.startsWith('data:') && !fresh.coverImage.startsWith('data:')) {
+      const result = await refreshArticleCover(doc.id);
+      if (result === 'kept') {
         setProblem('Kept your offline cover. The new one is online only.');
         return;
       }
-      const { coverImage, coverTone, hasOriginalCover, jacketColor } = fresh;
-      await updateCover(doc.id, { coverImage, coverTone, hasOriginalCover, jacketColor });
       if (inMenu) useShelves.getState().open(null);
-      showToast(coverImage.startsWith('data:') ? 'Cover saved offline' : 'Cover found · online only');
+      showToast(result === 'offline' ? 'Cover saved offline' : 'Cover found · online only');
     } catch {
-      setProblem('Couldn’t update the cover. Try again when online.');
+      setProblem(navigator.onLine ? 'Couldn’t find a usable cover at this link.' : 'Try again when online.');
     } finally {
       setBusy(false);
     }
@@ -145,16 +139,6 @@ export function ShelfItem({ doc, wide = false }: { doc: PapyrusDocument; wide?: 
           <Ellipsis size={17} />
         </button>
       </div>
-      {isArticle && !wide && (
-        <div className="jacketMeta">
-          <span>{doc.chapters[0]?.readTime} read</span>
-          {!doc.hasOriginalCover && doc.sourceUrl ? (
-            <FindCover doc={doc} />
-          ) : (
-            <span>{doc.progressPct > 1 ? doc.progressPct + '%' : 'Unread'}</span>
-          )}
-        </div>
-      )}
       <div className="original-caption">
         <div
           className={`font-display font-semibold leading-snug mt-2 ${wide ? 'text-[14.5px] line-clamp-2' : 'text-[13px] line-clamp-2'}`}
@@ -164,6 +148,7 @@ export function ShelfItem({ doc, wide = false }: { doc: PapyrusDocument; wide?: 
         <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--dim)' }}>
           {meta}
         </div>
+        {isArticle && !wide && !doc.hasOriginalCover && <FindCover doc={doc} />}
       </div>
       {doc.progressPct > 1 && doc.progressPct < 100 && (
         <div className="shelf-progress" aria-label={`${doc.progressPct}% read`}>

@@ -112,10 +112,9 @@ export interface PapyrusDocument {
   /** Original post cover / EPUB cover / PDF page-1 thumbnail (data URL or remote URL) */
   coverImage?: string;
   coverTone?: string;
-  jacketColor?: string;
-  /** Import-only alternatives. Discarded after preparing a cover. */
+  /** Keep source URLs for retry until the article has an offline cover. */
   coverCandidates?: string[];
-  /** True if we found an authentic cover image; false triggers the platform-logo fallback cover */
+  /** True for a source image, false for the generated fallback. */
   hasOriginalCover: boolean;
   fileSize?: string;
   addedAt: number;

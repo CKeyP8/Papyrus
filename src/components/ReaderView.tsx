@@ -80,7 +80,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
 
   const isPdf = doc.kind === 'pdf';
   const isArticle = doc.kind === 'article';
-  const heroCover = useResilientImage(isArticle && doc.hasOriginalCover ? doc.coverImage : undefined);
+  const heroCover = useResilientImage(isArticle && doc.hasOriginalCover ? doc.coverImage : undefined, isArticle ? doc : undefined);
   const theme = READING_THEMES[settings.theme];
   const pdfPalette = PDF_FILTERS[settings.pdfFilter];
   const chromeTheme = isPdf

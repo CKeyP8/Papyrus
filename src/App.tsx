@@ -5,6 +5,7 @@ import { AddSheet } from './components/AddSheet';
 import { LibraryView } from './components/LibraryView';
 import { ReaderView } from './components/ReaderView';
 import { importArticleFromUrl } from './core/linkAdapters';
+import { repairMissingCovers } from './core/articleCovers';
 import { usePapyrusStore } from './core/store';
 import { PDF_FILTERS, READING_THEMES } from './core/themes';
 
@@ -28,6 +29,13 @@ export function App() {
   useEffect(() => {
     hydrate();
   }, [hydrate]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    repairMissingCovers();
+    window.addEventListener('online', repairMissingCovers);
+    return () => window.removeEventListener('online', repairMissingCovers);
+  }, [hydrated]);
 
   const sheet = useShelves((s) => s.sheet);
   const activeDoc = documents.find((d) => d.id === activeDocId) || null;

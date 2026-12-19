@@ -78,6 +78,10 @@ const TINY_IMAGE_PATTERN =
   /(?:resize:fill:(?:16|24|32|36|40|48):|\/w_(?:16|24|32|36|40|48),|[?&](?:w|width|s)=(?:16|24|32|36|40|48)(?:&|$))/i;
 
 function normalizeImageUrl(raw: unknown, pageUrl?: string): string | undefined {
+  if (raw && typeof raw === 'object') {
+    const image = raw as Record<string, unknown>;
+    raw = image.url || image.src || image.contentUrl;
+  }
   if (typeof raw !== 'string') return undefined;
   let cleaned = raw.trim().replace(/&amp;/g, '&');
   if (!cleaned || cleaned.startsWith('data:') || cleaned.startsWith('blob:')) return undefined;
@@ -102,7 +106,7 @@ function normalizeImageUrl(raw: unknown, pageUrl?: string): string | undefined {
     lower.includes('twemoji') ||
     lower.includes('gravatar.com/avatar') ||
     lower.includes('profile_images') ||
-    lower.includes('1x1') ||
+    /(?:^|[/.?&=_-])1x1(?:$|[/.?&=_-])/.test(lower) ||
     lower.includes('pixel.gif') ||
     lower.includes('spacer.gif') ||
     lower.includes('blank.gif') ||
@@ -116,35 +120,49 @@ function normalizeImageUrl(raw: unknown, pageUrl?: string): string | undefined {
   return safe;
 }
 
-/**
- * Free, CORS-friendly OpenGraph metadata lookup (Microlink) used as a reliable fallback
- * to capture 16:9 og:image / twitter:image hero covers for Medium, Substack, blogs, and news.
- */
-async function fetchOgCoverFallback(targetUrl: string): Promise<string | undefined> {
+function imageUrls(values: unknown[], pageUrl: string): string[] {
+  const urls = values.flat().map((value) => normalizeImageUrl(value, pageUrl));
+  return [...new Set(urls.filter((url): url is string => !!url))];
+}
+
+let metadataRetryAt = 0;
+
+// Request the article element alongside metadata for web links. It can supply
+// both the lead photo and readable text when the Markdown service is unavailable.
+async function fetchMetadata(targetUrl: string, includeArticle = false) {
+  if (Date.now() < metadataRetryAt) return undefined;
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 5500);
+  const timeout = window.setTimeout(() => controller.abort(), includeArticle ? 9000 : 5500);
   try {
+    const article = includeArticle ? '&data.article.selector=article%2Cmain&data.article.attr=html' : '';
     const res = await fetch(
-      `https://api.microlink.io/?url=${encodeURIComponent(targetUrl)}&audio=false&video=false&iframe=false`,
+      `https://api.microlink.io/?url=${encodeURIComponent(targetUrl)}&audio=false&video=false&iframe=false${article}`,
       { signal: controller.signal }
     );
-    if (!res.ok) return undefined;
-    const json = await res.json().catch(() => null);
-    const img = json?.data?.image;
-    if (
-      img?.url &&
-      (typeof img.width !== 'number' || img.width >= 100) &&
-      (typeof img.height !== 'number' || img.height >= 80)
-    ) {
-      const norm = normalizeImageUrl(img.url, targetUrl);
-      if (norm) return norm;
+    if (res.status === 429) {
+      // Stop a batch of background repairs from repeatedly hitting a rate limit.
+      const retryAfter = res.headers.get('retry-after');
+      metadataRetryAt = retryAfter && !Number.isFinite(Number(retryAfter))
+        ? Date.parse(retryAfter) || Date.now() + 60000
+        : Date.now() + (Number(retryAfter) || 60) * 1000;
     }
-    return undefined;
+    if (!res.ok) return undefined;
+    const { data } = await res.json();
+    const img = data?.image;
+    return {
+      title: typeof data?.title === 'string' ? data.title : undefined,
+      html: typeof data?.article === 'string' ? data.article : undefined,
+      image: img?.width < 100 || img?.height < 80 ? undefined : normalizeImageUrl(img, targetUrl)
+    };
   } catch {
     return undefined;
   } finally {
     window.clearTimeout(timeout);
   }
+}
+
+async function fetchOgCoverFallback(targetUrl: string) {
+  return (await fetchMetadata(targetUrl))?.image;
 }
 
 function firstSrcsetUrl(srcset: string | null): string | null {
@@ -173,9 +191,12 @@ function extractImages(doc: Document, pageUrl: string): string[] {
     'meta[property="og:image:secure_url"]',
     'meta[property="og:image"]',
     'meta[property="og:image:url"]',
+    'meta[name="og:image"]',
     'meta[property="twitter:image"]',
+    'meta[property="twitter:image:src"]',
     'meta[name="twitter:image:src"]',
     'meta[name="twitter:image"]',
+    'meta[itemprop="image"]',
     'link[rel="image_src"]'
   ];
   for (const sel of selectors) {
@@ -200,7 +221,9 @@ function extractImages(doc: Document, pageUrl: string): string[] {
     const h = Number(img.getAttribute('height') || '0');
     if ((w > 0 && w < 120) || (h > 0 && h < 80)) continue;
     const picture = img.closest('picture');
-    if (picture) add(firstSrcsetUrl(picture.querySelector('source[srcset]')?.getAttribute('srcset') || null));
+    for (const source of picture?.querySelectorAll('source') || []) {
+      add(firstSrcsetUrl(source.getAttribute('srcset') || source.getAttribute('data-srcset')));
+    }
     add(firstSrcsetUrl(img.getAttribute('srcset') || img.getAttribute('data-srcset')));
     for (const attr of ['data-src', 'data-lazy-src', 'data-original', 'src']) add(img.getAttribute(attr));
   }
@@ -226,7 +249,13 @@ async function fetchXDirect(rawUrl: string, idPrefix: string): Promise<PapyrusDo
   interface FxMediaEntity {
     url?: string;
     type?: string;
-    media_info?: { original_img_url?: string; url?: string; preview_image_url?: string };
+    media_info?: {
+      original_img_url?: string;
+      media_url_https?: string;
+      media_url?: string;
+      preview_image_url?: string;
+      url?: string;
+    };
   }
   interface FxTweet {
     id?: string;
@@ -235,6 +264,7 @@ async function fetchXDirect(rawUrl: string, idPrefix: string): Promise<PapyrusDo
     replying_to?: string | null;
     replying_to_status?: string | null;
     author?: { name?: string; screen_name?: string; avatar_url?: string };
+    card?: { image?: { url?: string } };
     media?: {
       photos?: { url: string; altText?: string }[];
       videos?: { thumbnail_url?: string }[];
@@ -245,19 +275,17 @@ async function fetchXDirect(rawUrl: string, idPrefix: string): Promise<PapyrusDo
     article?: {
       title?: string;
       preview_text?: string;
-      cover_media?: { url?: string; media_info?: { original_img_url?: string; url?: string } };
+      cover_media?: FxMediaEntity;
       media_entities?: FxMediaEntity[] | Record<string, FxMediaEntity>;
       content?: { blocks?: { text?: string; type?: string }[] };
     };
-    quote?: {
-      text?: string;
-      author?: { name?: string; screen_name?: string };
-      media?: { photos?: { url: string }[]; videos?: { thumbnail_url?: string }[] };
-    };
+    quote?: FxTweet;
   }
 
   const fetchOne = async (user: string, id: string): Promise<FxTweet> => {
-    const res = await fetch(`https://api.fxtwitter.com/${encodeURIComponent(user)}/status/${id}`);
+    const res = await fetch(`https://api.fxtwitter.com/${encodeURIComponent(user)}/status/${id}`, {
+      signal: AbortSignal.timeout(12000)
+    });
     if (!res.ok) throw new Error(`X fetch failed (${res.status})`);
     const data = await res.json();
     if (!data?.tweet) throw new Error('X post was not found or is private.');
@@ -295,37 +323,35 @@ async function fetchXDirect(rawUrl: string, idPrefix: string): Promise<PapyrusDo
   const entityList = (raw?: FxMediaEntity[] | Record<string, FxMediaEntity>): FxMediaEntity[] =>
     !raw ? [] : Array.isArray(raw) ? raw : Object.values(raw);
 
-  const pickXCover = (): string[] => {
-    const candidates: unknown[] = [
-      article?.cover_media?.media_info?.original_img_url,
-      article?.cover_media?.media_info?.url,
-      article?.cover_media?.url,
-      ...entityList(article?.media_entities).flatMap((m) => [
-        m?.media_info?.original_img_url,
-        m?.media_info?.preview_image_url,
-        m?.media_info?.url,
-        m?.type === 'photo' || m?.type === 'image' ? m.url : undefined
-      ]),
-      ...chain.flatMap((tw) => [
-        ...(tw.media?.photos || []).map((p) => p.url),
-        ...(tw.media?.videos || []).map((v) => v.thumbnail_url),
-        tw.media?.external?.thumbnail_url,
-        ...(tw.media?.all || []).flatMap((m) => [
-          m.thumbnail_url,
-          m.type === 'photo' || m.type === 'image' ? m.url : undefined
-        ]),
-        ...entityList(tw.media_entities).flatMap((m) => [
-          m?.media_info?.original_img_url,
-          m?.media_info?.preview_image_url,
-          m?.media_info?.url
-        ]),
-        ...(tw.quote?.media?.photos || []).map((p) => p.url),
-        ...(tw.quote?.media?.videos || []).map((v) => v.thumbnail_url)
-      ])
+  const entityImages = (entity?: FxMediaEntity) => {
+    const info = entity?.media_info;
+    return [
+      info?.original_img_url,
+      info?.media_url_https,
+      info?.media_url,
+      info?.preview_image_url,
+      info?.url,
+      entity?.url
     ];
-    return candidates.map((c) => normalizeImageUrl(c, rawUrl)).filter((url): url is string => !!url);
   };
-  const coverCandidates = pickXCover();
+  const tweetImages = (tw: FxTweet) => [
+    ...entityImages(tw.article?.cover_media),
+    ...entityList(tw.article?.media_entities).flatMap(entityImages),
+    ...(tw.media?.photos || []).map((p) => p.url),
+    ...(tw.media?.videos || []).map((v) => v.thumbnail_url),
+    tw.card?.image,
+    tw.media?.external?.thumbnail_url,
+    ...(tw.media?.all || []).flatMap((m) => [
+      m.thumbnail_url,
+      m.type === 'photo' || m.type === 'image' ? m.url : undefined
+    ]),
+    ...entityList(tw.media_entities).flatMap(entityImages)
+  ];
+  const coverCandidates = imageUrls([
+    ...entityImages(article?.cover_media),
+    ...chain.flatMap(tweetImages),
+    ...chain.flatMap((tw) => tw.quote ? tweetImages(tw.quote) : [])
+  ], rawUrl);
   let coverImage: string | undefined = coverCandidates[0];
 
   if (article?.content?.blocks && article.content.blocks.length > 0) {
@@ -419,7 +445,7 @@ async function fetchHackerNewsDirect(rawUrl: string, idPrefix: string, workerUrl
   if (!idMatch) throw new Error('Could not find Hacker News item ID (?id=...) in URL.');
   const hnId = idMatch[1];
 
-  const res = await fetch(`https://hn.algolia.com/api/v1/items/${hnId}`);
+  const res = await fetch(`https://hn.algolia.com/api/v1/items/${hnId}`, { signal: AbortSignal.timeout(12000) });
   if (!res.ok) throw new Error(`Hacker News API error (${res.status})`);
   const item = await res.json();
 
@@ -466,11 +492,9 @@ async function fetchHackerNewsDirect(rawUrl: string, idPrefix: string, workerUrl
     if (workerUrl.trim()) {
       try {
         const ext = await fetchViaWorker(item.url, workerUrl);
-        if (ext.paragraphs.length > 0) {
-          paragraphs = ext.paragraphs;
-          coverImage = ext.coverImage;
-          coverCandidates = ext.coverCandidates || [];
-        }
+        if (ext.paragraphs.length > 0) paragraphs = ext.paragraphs;
+        coverImage = ext.coverImage;
+        coverCandidates = ext.coverCandidates || [];
       } catch {
         // Keep HN metadata + comments even if external site blocks extraction
       }
@@ -529,7 +553,7 @@ async function fetchRedditDirect(rawUrl: string, idPrefix: string): Promise<Papy
   const clean = rawUrl.split('?')[0].replace(/\/+$/, '');
   const jsonUrl = clean.endsWith('.json') ? clean : `${clean}.json?raw_json=1`;
 
-  const res = await fetch(jsonUrl);
+  const res = await fetch(jsonUrl, { signal: AbortSignal.timeout(12000) });
   if (!res.ok) throw new Error(`Reddit fetch failed (${res.status})`);
   const data = await res.json();
 
@@ -650,7 +674,7 @@ async function fetchViaWorker(
   platform?: PlatformSource;
 }> {
   const endpoint = `${workerUrl.replace(/\/+$/, '')}/?url=${encodeURIComponent(rawUrl)}`;
-  const res = await fetch(endpoint);
+  const res = await fetch(endpoint, { signal: AbortSignal.timeout(20000) });
   if (!res.ok) {
     const msg = await res.text().catch(() => '');
     throw new Error(`Worker extraction failed (${res.status}): ${msg.slice(0, 120)}`);
@@ -661,15 +685,16 @@ async function fetchViaWorker(
     const data = (await res.json()) as WorkerExtractPayload;
     const idPrefix = `wrk-${Date.now()}`;
     let paragraphs = data.paragraphs || [];
-    let coverImage = data.coverImage;
-    const coverCandidates = Array.isArray(data.coverCandidates) ? data.coverCandidates : [];
+    const coverCandidates = imageUrls([
+      data.coverImage,
+      ...(Array.isArray(data.coverCandidates) ? data.coverCandidates : [])
+    ], rawUrl);
     let title = data.title || rawUrl;
     let author = data.author || new URL(rawUrl).hostname.replace(/^www\./, '');
 
     if (data.html) {
       const dom = new DOMParser().parseFromString(data.html, 'text/html');
       coverCandidates.push(...extractImages(dom, rawUrl));
-      coverImage ||= coverCandidates[0];
       const parsed = paragraphs.length ? undefined : new Readability(dom).parse();
       if (parsed?.title) title = parsed.title;
       if (parsed?.byline) author = parsed.byline;
@@ -678,7 +703,7 @@ async function fetchViaWorker(
       }
     }
 
-    coverImage = normalizeImageUrl(coverImage, rawUrl) || coverCandidates[0] || (await fetchOgCoverFallback(rawUrl));
+    const coverImage = coverCandidates[0] || (await fetchOgCoverFallback(rawUrl));
 
     return {
       title,
@@ -755,37 +780,50 @@ export async function importArticleFromUrl(rawUrl: string, workerUrl: string): P
     return buildArticleDoc(idPrefix, platform, normalizedUrl, w);
   }
 
-  // Fallback without a Worker: run Jina Reader + Microlink OG cover lookup in parallel ($0, no key)
-  // so Medium / Substack / blogs reliably capture BOTH full text and 16:9 og:image hero covers!
-  const [jinaRes, ogCoverFallback] = await Promise.all([
+  const web = await fetchWebArticle(normalizedUrl, idPrefix);
+  if (!web.paragraphs.length) {
+    throw new Error('No readable article body found. Try another link or add your Cloudflare Worker in Settings.');
+  }
+  return buildArticleDoc(idPrefix, platform, normalizedUrl, web);
+}
+
+/** A cover lookup may succeed even if the article body is no longer readable. */
+export async function fetchArticleImages(source: string, workerUrl: string): Promise<string[]> {
+  const platform = detectPlatform(source);
+  if (!workerUrl.trim() && ['web', 'medium', 'substack'].includes(platform)) {
+    return (await fetchWebArticle(source, 'cover')).coverCandidates;
+  }
+  const fresh = await importArticleFromUrl(source, workerUrl);
+  return imageUrls([
+    fresh.coverImage,
+    ...(fresh.coverCandidates || []),
+    ...fresh.chapters.flatMap((chapter) => chapter.paragraphs.map((p) => p.imageUrl))
+  ], source);
+}
+
+async function fetchWebArticle(normalizedUrl: string, idPrefix: string) {
+  const [reader, metadata] = await Promise.all([
     fetch(`https://r.jina.ai/${normalizedUrl}`, {
-      headers: {
-        Accept: 'application/json',
-        'X-With-Images-Summary': 'true'
-      }
-    }),
-    fetchOgCoverFallback(normalizedUrl)
+      headers: { Accept: 'application/json', 'X-With-Images-Summary': 'true' },
+      signal: AbortSignal.timeout(15000)
+    }).then(async (res) => res.ok ? (await res.json()).data : undefined).catch(() => undefined),
+    fetchMetadata(normalizedUrl, true)
   ]);
-  if (!jinaRes.ok) {
-    throw new Error(
-      'Could not extract this webpage directly. Add your free Cloudflare Worker URL in Settings for full reliability.'
-    );
-  }
+  const contentText: string = typeof reader?.content === 'string' ? reader.content : '';
+  const title: string = reader?.title || metadata?.title || new URL(normalizedUrl).hostname;
+  const dom = metadata?.html ? new DOMParser().parseFromString(metadata.html, 'text/html') : null;
 
-  const jinaData = await jinaRes.json().catch(() => null);
-  const contentText: string = jinaData?.data?.content || '';
-  const title: string = jinaData?.data?.title || new URL(normalizedUrl).hostname;
-
-  const candidates: unknown[] = [ogCoverFallback, jinaData?.data?.image];
-  for (const [label, image] of Object.entries(jinaData?.data?.images || {})) {
-    if (!/\b(?:avatar|icon|logo|badge|profile|headshot)\b/i.test(label)) candidates.push(image);
+  const candidates: unknown[] = [metadata?.image, reader?.image];
+  if (dom) candidates.push(...extractImages(dom, normalizedUrl));
+  for (const [label, image] of Object.entries(reader?.images || {})) {
+    if (!/\b(?:avatar|icon|logo|badge|profile|headshot)\b/i.test(label)) {
+      candidates.push(/^https?:\/\//i.test(label) ? label : image);
+    }
   }
-  for (const match of contentText.matchAll(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g)) {
+  for (const match of contentText.matchAll(/!\[([^\]]*)\]\(<?((?:[^\s()<>]|\([^()]*\))+)>?(?:\s+["'][^)]*["'])?\)/g)) {
     if (!/avatar|logo|icon|badge/i.test(match[1])) candidates.push(match[2]);
   }
-  const coverCandidates = candidates
-    .map((value) => normalizeImageUrl(value, normalizedUrl))
-    .filter((url): url is string => !!url);
+  const coverCandidates = imageUrls(candidates, normalizedUrl);
 
   const paragraphs: TextParagraph[] = contentText
     .split(/\n{2,}/)
@@ -805,17 +843,18 @@ export async function importArticleFromUrl(rawUrl: string, workerUrl: string): P
     })
     .filter((p) => p.text.length > 1);
 
-  if (paragraphs.length === 0) {
-    throw new Error('No readable article body found at that URL.');
+  if (!paragraphs.length && dom) {
+    const parsed = new Readability(dom).parse();
+    if (parsed?.content) paragraphs.push(...htmlToParagraphs(parsed.content, idPrefix));
   }
 
-  return buildArticleDoc(idPrefix, platform, normalizedUrl, {
+  return {
     title,
     author: new URL(normalizedUrl).hostname.replace(/^www\./, ''),
     coverImage: coverCandidates[0],
     coverCandidates,
     paragraphs
-  });
+  };
 }
 
 function buildArticleDoc(

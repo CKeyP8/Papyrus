@@ -80,7 +80,7 @@ interface PapyrusState {
   deleteChat: (docId: string, chatId: string) => Promise<void>;
   updateCover: (
     docId: string,
-    cover: Pick<PapyrusDocument, 'coverImage' | 'coverTone' | 'hasOriginalCover' | 'jacketColor'>
+    cover: Pick<PapyrusDocument, 'coverImage' | 'coverTone' | 'hasOriginalCover' | 'coverCandidates'>
   ) => Promise<void>;
 
   upsertHighlight: (
@@ -112,16 +112,22 @@ async function persistDocument(doc: PapyrusDocument) {
   const store = usePapyrusStore;
   const previous = store.getState().documents.find((d) => d.id === doc.id);
   if (!previous) return;
+  const changed = (Object.keys(doc) as (keyof PapyrusDocument)[]).filter((k) => doc[k] !== previous[k]);
   store.setState((s) => ({ documents: s.documents.map((d) => (d.id === doc.id ? doc : d)) }));
   try {
-    await storageAdapter.saveDocument(doc);
+    const fields = Object.fromEntries(changed.map((k) => [k, doc[k]]));
+    // Persist the legacy chat conversion without writing stale artwork or progress.
+    if (doc.chats && !doc.chatHistory) {
+      fields.chats = doc.chats;
+      fields.chatHistory = undefined;
+    }
+    await storageAdapter.updateDocument(doc.id, fields);
   } catch (error) {
     // Keep progress and other fields that changed while the write was pending.
-    const changed = Object.keys(doc) as (keyof PapyrusDocument)[];
     store.setState((s) => ({
       documents: s.documents.map((d) => {
         if (d.id !== doc.id) return d;
-        const rollback = changed.filter((k) => doc[k] !== previous[k] && d[k] === doc[k]);
+        const rollback = changed.filter((k) => d[k] === doc[k]);
         return { ...d, ...Object.fromEntries(rollback.map((k) => [k, previous[k]])) };
       })
     }));
@@ -338,8 +344,12 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
   },
 
   updateCover: async (docId, cover) => {
-    const doc = get().documents.find((d) => d.id === docId);
-    if (doc) await persistDocument({ ...doc, ...cover });
+    // A repaired image must survive going offline and reloading as soon as it appears.
+    if (await storageAdapter.updateDocument(docId, cover)) {
+      set((s) => ({
+        documents: s.documents.map((d) => d.id === docId ? { ...d, ...cover } : d)
+      }));
+    }
   },
 
   saveNotes: async (notes) => {

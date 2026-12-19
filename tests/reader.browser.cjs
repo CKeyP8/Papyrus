@@ -540,6 +540,10 @@ test('collections, favourites, changing an article format and organising a book 
   assert.ok((await position()).page > 1);
   await click('Library');
   // This article is on both Latest articles and All items.
+  const manual = page.locator('.shelf-item:has(.is-article:not(.is-wide))');
+  assert.equal(await manual.locator('.original-caption').getByText(article).isVisible(), true);
+  assert.equal(await manual.locator('.book-cover').getByText(article).count(), 0);
+  assert.equal(await button('Find cover').count(), 0);
   await button('Organise ' + article)
     .last()
     .click();
@@ -622,6 +626,20 @@ async function inDb(page, run) {
             key: 'settings',
             data: { ai: { provider: 'custom', customBaseUrl: 'https://provider.test/ask' } }
           });
+        } else if (code === 'transparent' || code === 'matte') {
+          // Previous WebKit imports could have full dimensions and no visible pixels.
+          const frame = document.createElement('canvas');
+          frame.width = 1200;
+          frame.height = 675;
+          if (code === 'matte') {
+            const ctx = frame.getContext('2d');
+            ctx.fillStyle = '#18202c';
+            ctx.fillRect(0, 0, frame.width, frame.height);
+          }
+          d.hasOriginalCover = true;
+          d.coverTone = 'linear-gradient(180deg,rgb(0,0,0),rgb(0,0,0))';
+          d.coverImage = frame.toDataURL(code === 'matte' ? 'image/jpeg' : 'image/webp');
+          docs.put(d);
         } else {
           d.hasOriginalCover = false;
           delete d.coverImage;
@@ -635,7 +653,7 @@ async function inDb(page, run) {
   }, run);
 }
 
-test('wide jacket, offline cover, missing cover recovery and stable reader controls', async (t) => {
+test('full-bleed portrait, wide original, offline cover, automatic repair and stable reader controls', async (t) => {
   const { page, button, click, view, settle, position, errors } = await reader(t);
   // Mock fetch inside the page. WebKit's service worker can bypass Playwright routes.
   await page.addInitScript(() => {
@@ -690,31 +708,215 @@ test('wide jacket, offline cover, missing cover recovery and stable reader contr
     }
   }
   await click('Library');
-  const cover = page.locator('.shelf-item .jacket img.shot');
+  const item = page.locator('.shelf-item:has(.is-article:not(.is-wide))');
+  const cover = item.locator('.book-cover img');
   await cover.waitFor();
   assert.equal(await page.locator('.is-wide').count(), 1);
   assert.equal(await attempts(), 1);
   assert.ok(
     await cover.evaluate(
-      (el) =>
-        el.src.startsWith('data:image/') &&
-        Math.abs(el.width / el.height - 16 / 9) < 0.03 &&
-        getComputedStyle(el).objectFit === 'contain'
+      async (el) => {
+        await el.decode();
+        const box = el.getBoundingClientRect();
+        const frame = el.parentElement.getBoundingClientRect();
+        const caption = el.closest('.shelf-item').querySelector('.original-caption');
+        return el.src.startsWith('data:image/') &&
+          Math.abs(el.naturalWidth / el.naturalHeight - 16 / 9) < 0.01 &&
+          Math.abs(frame.width / frame.height - 2 / 3) < 0.01 &&
+          ['top', 'left', 'width', 'height'].every((key) => Math.abs(box[key] - frame[key]) < 1) &&
+          getComputedStyle(el).objectFit === 'cover' &&
+          getComputedStyle(el).objectPosition === '50% 50%' &&
+          !el.parentElement.textContent.includes('An article') &&
+          caption.innerText.includes('An article') && caption.getBoundingClientRect().top >= frame.bottom;
+      }
     )
   );
+  const wide = page.locator('.is-wide img');
+  assert.equal(await wide.getAttribute('src'), await cover.getAttribute('src'));
+  assert.ok(await wide.evaluate((el) => Math.abs(el.width / el.height - 16 / 9) < 0.03));
   await page.context().setOffline(true);
   await page.reload();
   await cover.waitFor();
   assert.equal(await attempts(), 1);
-  await page.context().setOffline(false);
   await inDb(page, 'clear cover');
   await page.reload();
-  await click('Find cover');
+  await button('Find cover').waitFor();
+  assert.equal(await attempts(), 1);
+  await page.context().setOffline(false);
   await cover.waitFor();
   assert.equal(await attempts(), 2);
+  for (const [index, type] of ['transparent', 'matte'].entries()) {
+    await inDb(page, type);
+    await page.reload();
+    await page.waitForFunction((n) => Number(sessionStorage.good) === n, index + 3);
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.shelf-item .book-cover:not(.is-wide) img');
+      return el?.naturalWidth === 640 && el.src.startsWith('data:image/');
+    });
+    assert.equal(await attempts(), index + 3, 'only one repair for the grid, wide and compact covers');
+  }
   await button('Read An article').last().click();
   await button('Switch to long scroll').waitFor();
   assert.ok((await position()).page > 1);
+  assert.deepEqual(errors, []);
+});
+
+test('X article media, retry from stored URLs and recovery when only web metadata is available', async (t) => {
+  const { page, click, button, view, errors } = await reader(t);
+  await page.addInitScript(() => {
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      const url = String(input);
+      if (url.startsWith('https://api.fxtwitter.com/')) {
+        sessionStorage.calls = String(Number(sessionStorage.calls || 0) + 1);
+        return Response.json({
+          tweet: {
+            article: {
+              title: 'Across the hills',
+              cover_media: { media_info: { media_url_https: 'https://media.test/hills.jpg' } },
+              content: { blocks: [{ text: 'The path climbed steadily through a quiet valley.' }] }
+            }
+          }
+        });
+      }
+      if (url.startsWith('https://api.microlink.io/')) {
+        return Response.json({ data: sessionStorage.found ? { image: { url: '/news.jpg' } } : {} });
+      }
+      if (url.startsWith('https://r.jina.ai/')) {
+        if (sessionStorage.found) return new Response('', { status: 401 });
+        return Response.json({ data: { title: 'On foot', content: 'We started before the sun came up.' } });
+      }
+      if (url === 'https://media.test/hills.jpg' || url === 'https://example.test/news.jpg') {
+        if (!sessionStorage.found) return new Response('broken', { headers: { 'Content-Type': 'image/jpeg' } });
+        const canvas = document.createElement('canvas');
+        canvas.width = 1280;
+        canvas.height = 720;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#cf7244';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        return new Response(await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg')));
+      }
+      return nativeFetch(input, options);
+    };
+  });
+  const base = page.url();
+  await page.goto(base + '?add=https://x.com/walker/status/12345');
+  await view.waitFor();
+  await click('Library');
+  await button('Find cover').waitFor();
+  await click('Add');
+  await page.locator('input[type=url]').fill('https://example.test/news');
+  await click('Adapt Into Readable Article');
+  await view.waitFor();
+  await click('Library');
+  await page.evaluate(() => { sessionStorage.found = 'yes'; });
+  await page.reload();
+  const portraits = page.locator('.shelf-item .book-cover:not(.is-wide) img');
+  await portraits.nth(1).waitFor();
+  assert.equal(await page.evaluate(() => sessionStorage.calls), '1', 'retry the saved URL without reimporting X');
+  assert.equal(await button('Find cover').count(), 0);
+  await page.context().setOffline(true);
+  await page.reload();
+  await portraits.nth(1).waitFor();
+  for (const img of await portraits.all()) {
+    const color = await img.evaluate(async (el) => {
+      await el.decode();
+      const ctx = document.createElement('canvas').getContext('2d');
+      ctx.drawImage(el, 0, 0, 1, 1);
+      return [...ctx.getImageData(0, 0, 1, 1).data];
+    });
+    assert.ok(color[0] > 190 && color[1] > 100 && color[2] < 80 && color[3] === 255, color.join(','));
+  }
+  await button('Read On foot').last().click();
+  await view.getByText('We started before the sun came up.').first().waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('Find cover retries through the worker and a failed refresh keeps the offline photo', async (t) => {
+  const { page, click, button, view, errors } = await reader(t);
+  await click('Settings');
+  await page.getByPlaceholder('https://papyrus-extractor.yourname.workers.dev').fill('https://worker.test');
+  await page.addInitScript(() => {
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      const url = String(input);
+      if (url.startsWith('https://worker.test/?url=')) {
+        return Response.json({
+          title: 'The harbour',
+          html: '<meta property="og:image" content="/pier.jpg">',
+          paragraphs: [{ id: 'pier', text: 'There was a fine mist on the pier.' }]
+        });
+      }
+      if (url === 'https://paper.test/pier.jpg' || url.startsWith('https://worker.test/?img=')) {
+        const proxy = new URL(url).searchParams.get('img') === 'https://paper.test/pier.jpg';
+        const canvas = document.createElement('canvas');
+        canvas.width = 360;
+        canvas.height = 240;
+        if (proxy && sessionStorage.ready === 'yes') {
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#000';
+          ctx.fillRect(0, 0, 360, 240);
+        }
+        return new Response(await new Promise((resolve) => canvas.toBlob(resolve)));
+      }
+      return nativeFetch(input, options);
+    };
+  });
+  await page.goto(page.url() + '?add=https://paper.test/story');
+  await view.waitFor();
+  await click('Library');
+  await button('Find cover').waitFor();
+  await page.evaluate(() => { sessionStorage.ready = 'yes'; });
+  await click('Find cover');
+  const cover = page.locator('.shelf-item .book-cover:not(.is-wide) img');
+  const saved = await cover.getAttribute('src');
+  assert.ok(saved.startsWith('data:image/'), 'accept an opaque black image and reject a transparent one');
+  await page.evaluate(() => { sessionStorage.ready = 'no'; });
+  await button('Organise The harbour').last().click();
+  await click('Refresh cover');
+  await page.getByRole('alert').filter({hasText: 'usable cover'}).waitFor();
+  await page.context().setOffline(true);
+  await page.reload();
+  assert.equal(await cover.getAttribute('src'), saved);
+  assert.deepEqual(errors, []);
+});
+
+test('a rate-limited metadata service leaves Markdown images available for successive imports', async (t) => {
+  const { page, click, view, errors } = await reader(t);
+  await page.evaluate(() => {
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      const url = String(input);
+      if (url.startsWith('https://api.microlink.io/')) {
+        sessionStorage.lookups = String(Number(sessionStorage.lookups || 0) + 1);
+        return new Response('', { status: 429, headers: { 'Retry-After': '60' } });
+      }
+      if (url.startsWith('https://r.jina.ai/')) {
+        return Response.json({
+          data: {
+            title: 'Trees ' + url.slice(-1),
+            content: '![Oak](/photos/oak(1).jpg "Oak tree")\n\nAn oak tree marked the end of the path.'
+          }
+        });
+      }
+      if (url === 'https://paper.test/photos/oak(1).jpg') {
+        return new Response(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="green"/></svg>',
+          { headers: { 'Content-Type': 'image/svg+xml' } }
+        );
+      }
+      return nativeFetch(input, options);
+    };
+  });
+  for (const number of [1, 2]) {
+    await click('Add');
+    await page.locator('input[type=url]').fill('https://paper.test/trees/' + number);
+    await click('Adapt Into Readable Article');
+    await view.waitFor();
+    await click('Library');
+    await page.locator('.shelf-item .book-cover:not(.is-wide) img').nth(number - 1).waitFor();
+  }
+  assert.equal(await page.evaluate(() => sessionStorage.lookups), '1');
   assert.deepEqual(errors, []);
 });
 

@@ -202,7 +202,7 @@ export const AddSheet: React.FC<AddSheetProps> = ({ theme, initialUrl = '', onCl
                   <strong style={{ color: theme.text }}>X Threads Tip:</strong> For multi-tweet threads (1/15…15/15), paste or share the <strong style={{ color: theme.text }}>last tweet</strong> — Papyrus walks upward and unrolls the full thread automatically for $0.
                 </div>
                 <div>
-                  <strong style={{ color: theme.text }}>Covers:</strong> Papyrus automatically uses the post’s original cover image, falling back cleanly to the platform logo when none exists.
+                  Papyrus saves the article’s cover for offline reading when the site allows it. If the image is missing, Papyrus checks again when you reopen the app online.
                 </div>
               </div>
             </form>

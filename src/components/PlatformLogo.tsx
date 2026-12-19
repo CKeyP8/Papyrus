@@ -1,8 +1,8 @@
-import './jacket.css';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { usePapyrusStore } from '../core/store';
+import { queueCoverRepair } from '../core/articleCovers';
 import type { PapyrusDocument, PlatformSource } from '../core/types';
-import { coverImageCandidates } from '../platform/cover';
+import { coverImageCandidates, isEmptyFrame } from '../platform/cover';
 import { GenerativeCover, coverPalette } from './GenerativeCover';
 
 export interface PlatformVisualMeta {
@@ -126,7 +126,7 @@ interface ImageLoadState {
  * Loads a cover image with ordered fallbacks (no-referrer, default referrer, optional worker proxy),
  * rejects tiny tracking pixels on remote URLs, and retries once the browser regains connectivity.
  */
-export function useResilientImage(rawSrc?: string) {
+export function useResilientImage(rawSrc?: string, article?: PapyrusDocument) {
   const workerUrl = usePapyrusStore((s) => s.settings.workerUrl);
   const candidates = useMemo(() => coverImageCandidates(rawSrc, workerUrl), [rawSrc, workerUrl]);
   const key = `${rawSrc || ''}|${workerUrl || ''}`;
@@ -137,17 +137,17 @@ export function useResilientImage(rawSrc?: string) {
   const loaded = state.key === key ? state.loaded : null;
   const active = candidates[attempt] ?? null;
 
-  const advance = () => {
-    setState((prev) => {
-      const cur = prev.key === key ? prev.attempt : 0;
-      return { key, attempt: cur + 1, loaded: null };
-    });
-  };
+  // Both the cached-image check and onerror can report the same failed attempt.
+  const advance = () => setState({ key, attempt: attempt + 1, loaded: null });
 
   const inspect = (el: HTMLImageElement, src: string) => {
     const isRemote = /^https?:\/\//i.test(src);
     const min = isRemote ? 48 : 1;
-    if (el.naturalWidth < min || el.naturalHeight < min) {
+    if (
+      el.naturalWidth < min ||
+      el.naturalHeight < min ||
+      (article && src.startsWith('data:image/') && isEmptyFrame(el, article.coverTone))
+    ) {
       advance();
       return;
     }
@@ -162,11 +162,12 @@ export function useResilientImage(rawSrc?: string) {
   }, [key, attempt, active?.src]);
 
   useEffect(() => {
-    if (active || candidates.length === 0) return;
+    if (active || !rawSrc) return;
+    if (article) queueCoverRepair(article);
     const onOnline = () => setState({ key, attempt: 0, loaded: null });
     window.addEventListener('online', onOnline);
     return () => window.removeEventListener('online', onOnline);
-  }, [active, candidates.length, key]);
+  }, [active, rawSrc, key, article]);
 
   return {
     imgRef,
@@ -182,7 +183,7 @@ export function useResilientImage(rawSrc?: string) {
 /**
  * SmartBookCover:
  * Uses the original post/book/PDF cover when present and loadable. Otherwise shows a
- * generative pattern cover seeded by the title, with the title and source on top.
+ * generative pattern cover seeded by the title. Article titles live in the shelf caption.
  * `wide` is the 16:9 article card; the default is a book with a spine.
  */
 export const SmartBookCover: React.FC<{
@@ -191,28 +192,25 @@ export const SmartBookCover: React.FC<{
   wide?: boolean;
 }> = ({ doc, compact = false, wide = false }) => {
   const meta = PLATFORM_META[doc.platform];
+  const isArticle = doc.kind === 'article';
   const { imgRef, active, loaded, onLoad, onError } = useResilientImage(
-    doc.hasOriginalCover ? doc.coverImage : undefined
+    doc.hasOriginalCover ? doc.coverImage : undefined,
+    isArticle ? doc : undefined
   );
   const showOriginal = Boolean(active);
-  const isArticle = doc.kind === 'article';
-  const ratio = loaded ? loaded.width / loaded.height : null;
-  const useContain = !isArticle
-    ? true
-    : wide
-      ? Boolean(ratio !== null && ratio < 1.15)
-      : ratio === null || ratio > 1.15;
+  // Crop only at display time so the reader and Latest articles keep the full image.
+  const useContain = !isArticle || (wide && loaded && loaded.width / loaded.height < 1.15);
   const showBlurredBackdrop = Boolean(showOriginal && isArticle && useContain && loaded && !doc.coverTone);
   const palette = coverPalette(doc.title);
   const background = doc.coverTone || palette.bg;
   const shape = wide
     ? 'aspect-video rounded-[14px]'
     : `aspect-[2/3] ${compact ? 'rounded-[4px]' : 'rounded-[5px_9px_9px_5px]'}`;
-  const isIconWordmark = doc.platform === 'x';
+  const iconOnly = !wide || doc.platform === 'x';
   const badge = (
     <span
       className={`cover-badge absolute left-2 top-2 z-10 inline-flex items-center justify-center gap-1 rounded-full text-[10px] font-semibold font-ui ${
-        isIconWordmark ? 'w-[22px] h-[22px] p-0' : 'px-2 py-[3px]'
+        iconOnly ? 'w-[22px] h-[22px] p-0' : 'px-2 py-[3px]'
       }`}
       style={{
         background: 'rgba(0,0,0,.5)',
@@ -220,46 +218,17 @@ export const SmartBookCover: React.FC<{
         backdropFilter: 'blur(10px)',
         WebkitBackdropFilter: 'blur(10px)'
       }}
-      aria-label={isIconWordmark ? meta.label : undefined}
+      aria-label={iconOnly ? meta.label : undefined}
       title={meta.label}
     >
-      {meta.svgPath && <PlatformGlyph platform={doc.platform} size={isIconWordmark ? 10 : 9} color="#fff" />}
-      {!isIconWordmark && meta.label}
+      {meta.svgPath && <PlatformGlyph platform={doc.platform} size={iconOnly ? 12 : 9} color="#fff" />}
+      {!iconOnly && meta.label}
     </span>
   );
 
-  if (isArticle && !wide && (!showOriginal || ratio === null || ratio > 1.15)) {
-    return (
-      <div
-        className={'book-cover jacket ' + (compact ? 'mini ' : '') + (showOriginal ? '' : 'pattern')}
-        style={{ backgroundColor: doc.jacketColor || '#e5e9ed', color: '#1d3043' }}
-      >
-        {!showOriginal && <GenerativeCover seed={doc.title} />}
-        <div className="stripe">
-          <PlatformGlyph platform={doc.platform} size={compact ? 11 : 13} color="currentColor" />
-          {!isIconWordmark && <span>{meta.label}</span>}
-        </div>
-        {showOriginal && active && (
-          <img
-            key={active.src + active.referrerPolicy}
-            className="shot"
-            alt=""
-            referrerPolicy={active.referrerPolicy}
-            src={active.src}
-            ref={imgRef}
-            onLoad={onLoad}
-            onError={onError}
-          />
-        )}
-        <div className="jtitle">{doc.title}</div>
-        <div className="jauthor">{doc.author}</div>
-      </div>
-    );
-  }
-
   return (
     <div
-      className={`book-cover ${wide ? 'is-wide' : ''} w-full ${shape} relative overflow-hidden`}
+      className={`book-cover ${isArticle ? 'is-article' : ''} ${wide ? 'is-wide' : ''} w-full ${shape} relative overflow-hidden`}
       style={{ background: showOriginal ? background : palette.bg }}
     >
       {showOriginal && active ? (
@@ -279,7 +248,7 @@ export const SmartBookCover: React.FC<{
             src={active.src}
             alt={compact ? '' : doc.title}
             referrerPolicy={active.referrerPolicy}
-            className={`absolute inset-0 w-full h-full ${useContain ? 'object-contain' : 'object-cover'}`}
+            className={`absolute inset-0 w-full h-full object-center ${useContain ? 'object-contain' : 'object-cover'}`}
             onLoad={onLoad}
             onError={onError}
           />
@@ -288,13 +257,13 @@ export const SmartBookCover: React.FC<{
         <GenerativeCover seed={doc.title} wide={wide} />
       )}
       {!compact && (wide || isArticle) && badge}
-      {!compact && !showOriginal && !wide && (
+      {!compact && !showOriginal && !wide && !isArticle && (
         <div
           className="absolute inset-0 z-[5] flex flex-col justify-between p-2.5 pl-3.5"
           style={{ color: palette.fg }}
         >
           <span className="text-[8.5px] font-semibold uppercase tracking-[.14em] opacity-75 font-ui">
-            {isArticle ? '' : meta.label}
+            {meta.label}
           </span>
           <span>
             <span className="block font-display font-bold text-[14px] leading-[1.15] line-clamp-4">{doc.title}</span>

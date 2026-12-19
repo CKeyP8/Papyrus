@@ -5,7 +5,7 @@ A calm, offline-first personal iOS reader (PWA) for **EPUB books**, **PDF docume
 ## Features
 
 - **Unified Local Library (IndexedDB + Offline PWA):** Upload `.epub` and `.pdf` files directly from the iPhone **Files** app. Books, highlights, notes, bookmarks, and AI summaries live locally on your device.
-- **Article covers:** The importer checks multiple images and saves a local copy when the source permits it. Wide artwork stays wide in Latest articles and fits inside a portrait jacket in All items.
+- **Article covers** stay wide in Latest articles. The library grid uses a centered, full-bleed 2:3 crop with the title and author below it. Papyrus saves the uncropped image for offline reading when the source permits it.
 - **Dynamic Platform Filter Pills:** Filter pills stay hidden until you add at least one item from that platform/format.
 - **Apple Books-Style EPUB & Article Reader:** 4 iOS reading themes (*Paper, Sepia, Quiet, Midnight OLED*), 4 typefaces, dynamic font size/spacing/margins, Pages and Long scroll modes, highlights (4 colors) + Markdown-exportable Notebook, bookmarks, and in-document search.
 - **PDFKit-Inspired PDF Reader:** HiDPI PDF.js canvas rendering, Pages & Long scroll, Zoom (with double-tap), **Auto-Crop Margins**, 4 PDF color filters (*Original, Sepia, Smart Dark, OLED*), page list/outline, and full-text search.
@@ -18,7 +18,7 @@ Tap the heart on a cover to add or remove a favourite. Tap **Favourites** to fil
 
 Use **•••** on a cover to add a title to multiple collections. You can also use the heart and folder in the reader's **Contents** panel. Favourites, collections and reading progress are saved in this browser on this device.
 
-For articles saved from a link, tap **Find cover** or use **••• → Refresh cover** to check the source again. Only the artwork changes. Sites that block downloads may require an internet connection to show their images.
+Papyrus checks for missing or blank covers when you open the app online or reconnect. For articles saved from a link, you can also tap **Find cover** or use **••• → Refresh cover**. Only the artwork changes. Sites that block downloads may require an internet connection to show their images.
 
 ## Use Notebook
 
