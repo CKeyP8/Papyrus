@@ -109,8 +109,8 @@ export function savedAgo(time: number, now = Date.now()) {
   return w === 1 ? 'Last week' : w < 5 ? `${w} weeks ago` : new Date(time).toLocaleDateString();
 }
 
-/** A 2:3 cover with its title and details underneath. */
-export function ShelfItem({ doc }: { doc: PapyrusDocument }) {
+/** A cover with its title and details underneath. `wide` is the 16:9 article card. */
+export function ShelfItem({ doc, wide = false }: { doc: PapyrusDocument; wide?: boolean }) {
   const openDocument = usePapyrusStore((s) => s.openDocument);
   const { favourites, toggleFavourite, open } = useShelves();
   const loved = favourites.includes(doc.id);
@@ -128,7 +128,7 @@ export function ShelfItem({ doc }: { doc: PapyrusDocument }) {
         onClick={() => openDocument(doc.id)}
         aria-label={`Read ${doc.title}`}
       >
-        <SmartBookCover doc={doc} />
+        <SmartBookCover doc={doc} wide={wide} />
       </button>
       {fresh && <span className="shelf-new" aria-label="Unread" />}
       <div className="shelf-actions">
@@ -140,11 +140,13 @@ export function ShelfItem({ doc }: { doc: PapyrusDocument }) {
         </button>
       </div>
       <div className="original-caption">
-        <div className="font-display font-semibold leading-snug mt-2 text-[13.5px] line-clamp-2">{doc.title}</div>
+        <div className={`font-display font-semibold leading-snug mt-2 ${wide ? 'text-[14.5px]' : 'text-[13.5px]'} line-clamp-2`}>
+          {doc.title}
+        </div>
         <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--dim)' }}>
           {meta}
         </div>
-        {isArticle && !doc.hasOriginalCover && <FindCover doc={doc} />}
+        {isArticle && !wide && !doc.hasOriginalCover && <FindCover doc={doc} />}
       </div>
       {doc.progressPct > 1 && doc.progressPct < 100 && (
         <div className="shelf-progress" aria-label={`${doc.progressPct}% read`}>

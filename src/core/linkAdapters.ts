@@ -40,7 +40,7 @@ function estimateReadTime(paragraphs: TextParagraph[]): string {
   return `${Math.max(1, Math.round(words / 220))} min`;
 }
 
-function htmlToParagraphs(html: string, idPrefix: string): TextParagraph[] {
+function htmlToParagraphs(html: string, idPrefix: string, baseUrl?: string): TextParagraph[] {
   const parser = new DOMParser();
   const doc = parser.parseFromString(html, 'text/html');
   const out: TextParagraph[] = [];
@@ -49,8 +49,8 @@ function htmlToParagraphs(html: string, idPrefix: string): TextParagraph[] {
   doc.body.querySelectorAll('h1, h2, h3, h4, p, blockquote, li, pre, img').forEach((el) => {
     const tag = el.tagName.toLowerCase();
     if (tag === 'img') {
-      const src = el.getAttribute('src');
-      if (src && src.startsWith('http')) {
+      const src = lazyImageSrc(el, baseUrl);
+      if (src) {
         out.push({
           id: `${idPrefix}-img-${idx++}`,
           text: el.getAttribute('alt')?.trim() || '',
@@ -74,8 +74,58 @@ function htmlToParagraphs(html: string, idPrefix: string): TextParagraph[] {
   return out;
 }
 
+/** A lazy-loaded picture, resolved against the page it came from and preferred at its largest source. */
+function lazyImageSrc(el: Element, baseUrl?: string): string | undefined {
+  const best =
+    firstSrcsetUrl(el.getAttribute('srcset') || el.getAttribute('data-srcset')) ||
+    ['data-src', 'data-lazy-src', 'data-original', 'src']
+      .map((attr) => el.getAttribute(attr))
+      .find((value) => !!value);
+  return best ? normalizeImageUrl(best, baseUrl) : undefined;
+}
+
 const TINY_IMAGE_PATTERN =
   /(?:resize:fill:(?:16|24|32|36|40|48):|\/w_(?:16|24|32|36|40|48),|[?&](?:w|width|s)=(?:16|24|32|36|40|48)(?:&|$))/i;
+
+/**
+ * Wikimedia serves a sized copy under thumb/; the full picture is the same path
+ * without the trailing size. Only that exact arrangement is rewritten, so a site
+ * that merely happens to use a thumb/ folder keeps its real file name.
+ */
+function largerImageVariant(url: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return url;
+  }
+  if (!/(?:^|\.)wikimedia\.org$/i.test(parsed.hostname) && !/(?:^|\.)wikipedia\.org$/i.test(parsed.hostname)) {
+    return url;
+  }
+  const match = parsed.pathname.match(/^(.*\/)thumb\/(.+)\/\d+px-([^/]+)$/);
+  if (!match) return url;
+  const name = match[2].split('/').pop() || '';
+  if (name !== match[3]) return url;
+  parsed.pathname = match[1] + match[2];
+  return parsed.toString();
+}
+
+/** Drop tracking parameters that make the same picture look like many different covers. */
+function cleanImageUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    let changed = false;
+    for (const key of [...parsed.searchParams.keys()]) {
+      if (/^(?:utm_|gtm_|fbclid|igshid|source|ref_src)/i.test(key)) {
+        parsed.searchParams.delete(key);
+        changed = true;
+      }
+    }
+    return changed ? parsed.toString() : url;
+  } catch {
+    return url;
+  }
+}
 
 function normalizeImageUrl(raw: unknown, pageUrl?: string): string | undefined {
   if (raw && typeof raw === 'object') {
@@ -94,6 +144,7 @@ function normalizeImageUrl(raw: unknown, pageUrl?: string): string | undefined {
       return undefined;
     }
   }
+  cleaned = largerImageVariant(cleanImageUrl(cleaned));
   const safe = sanitizeCoverUrl(cleaned);
   if (!safe) return undefined;
   const lower = safe.toLowerCase();
@@ -127,17 +178,30 @@ function imageUrls(values: unknown[], pageUrl: string): string[] {
 
 let metadataRetryAt = 0;
 
+/** A fetch with its own deadline. Timeouts read as a plain sentence, not "fetch is aborted". */
+async function timedFetch(url: string, init: RequestInit, ms: number, label: string) {
+  try {
+    return await fetch(url, { ...init, signal: AbortSignal.timeout(ms) });
+  } catch (err) {
+    const name = err instanceof Error ? err.name : '';
+    if (name === 'TimeoutError' || name === 'AbortError' || /abort/i.test(String(err))) {
+      throw new Error(`${label} took longer than ${Math.round(ms / 1000)} seconds. Check your connection and try again.`);
+    }
+    throw err;
+  }
+}
+
 // Request the article element alongside metadata for web links. It can supply
 // both the lead photo and readable text when the Markdown service is unavailable.
 async function fetchMetadata(targetUrl: string, includeArticle = false) {
   if (Date.now() < metadataRetryAt) return undefined;
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), includeArticle ? 9000 : 5500);
   try {
     const article = includeArticle ? '&data.article.selector=article%2Cmain&data.article.attr=html' : '';
-    const res = await fetch(
+    const res = await timedFetch(
       `https://api.microlink.io/?url=${encodeURIComponent(targetUrl)}&audio=false&video=false&iframe=false${article}`,
-      { signal: controller.signal }
+      {},
+      includeArticle ? 12000 : 8000,
+      'The page metadata service'
     );
     if (res.status === 429) {
       // Stop a batch of background repairs from repeatedly hitting a rate limit.
@@ -156,8 +220,6 @@ async function fetchMetadata(targetUrl: string, includeArticle = false) {
     };
   } catch {
     return undefined;
-  } finally {
-    window.clearTimeout(timeout);
   }
 }
 
@@ -283,9 +345,12 @@ async function fetchXDirect(rawUrl: string, idPrefix: string): Promise<PapyrusDo
   }
 
   const fetchOne = async (user: string, id: string): Promise<FxTweet> => {
-    const res = await fetch(`https://api.fxtwitter.com/${encodeURIComponent(user)}/status/${id}`, {
-      signal: AbortSignal.timeout(12000)
-    });
+    const res = await timedFetch(
+      `https://api.fxtwitter.com/${encodeURIComponent(user)}/status/${id}`,
+      {},
+      12000,
+      'The X service'
+    );
     if (!res.ok) throw new Error(`X fetch failed (${res.status})`);
     const data = await res.json();
     if (!data?.tweet) throw new Error('X post was not found or is private.');
@@ -445,7 +510,12 @@ async function fetchHackerNewsDirect(rawUrl: string, idPrefix: string, workerUrl
   if (!idMatch) throw new Error('Could not find Hacker News item ID (?id=...) in URL.');
   const hnId = idMatch[1];
 
-  const res = await fetch(`https://hn.algolia.com/api/v1/items/${hnId}`, { signal: AbortSignal.timeout(12000) });
+  const res = await timedFetch(
+    `https://hn.algolia.com/api/v1/items/${hnId}`,
+    {},
+    12000,
+    'The Hacker News service'
+  );
   if (!res.ok) throw new Error(`Hacker News API error (${res.status})`);
   const item = await res.json();
 
@@ -553,7 +623,7 @@ async function fetchRedditDirect(rawUrl: string, idPrefix: string): Promise<Papy
   const clean = rawUrl.split('?')[0].replace(/\/+$/, '');
   const jsonUrl = clean.endsWith('.json') ? clean : `${clean}.json?raw_json=1`;
 
-  const res = await fetch(jsonUrl, { signal: AbortSignal.timeout(12000) });
+  const res = await timedFetch(jsonUrl, { headers: { Accept: 'application/json' } }, 12000, 'The Reddit service');
   if (!res.ok) throw new Error(`Reddit fetch failed (${res.status})`);
   const data = await res.json();
 
@@ -674,7 +744,7 @@ async function fetchViaWorker(
   platform?: PlatformSource;
 }> {
   const endpoint = `${workerUrl.replace(/\/+$/, '')}/?url=${encodeURIComponent(rawUrl)}`;
-  const res = await fetch(endpoint, { signal: AbortSignal.timeout(20000) });
+  const res = await timedFetch(endpoint, {}, 20000, 'Your Worker');
   if (!res.ok) {
     const msg = await res.text().catch(() => '');
     throw new Error(`Worker extraction failed (${res.status}): ${msg.slice(0, 120)}`);
@@ -737,22 +807,33 @@ async function fetchViaWorker(
 /**
  * Main entry point: adapts any URL from X, Reddit, Hacker News, Medium, Substack, or Web
  * into a clean, offline-ready PapyrusDocument with original cover image + platform fallback.
+ * Every route can fall back, so one unavailable service never blocks an import.
  */
 export async function importArticleFromUrl(rawUrl: string, workerUrl: string): Promise<PapyrusDocument> {
   const normalizedUrl = rawUrl.trim().startsWith('http') ? rawUrl.trim() : `https://${rawUrl.trim()}`;
   const platform = detectPlatform(normalizedUrl);
   const idPrefix = `art-${platform}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const problems: string[] = [];
 
-  // 1. If user deployed the free Cloudflare Worker, use it first for Medium/Substack/Web (and as fallback for X/Reddit)
   if (platform === 'x') {
     try {
       return await fetchXDirect(normalizedUrl, idPrefix);
     } catch (directErr) {
+      problems.push(messageOf(directErr, 'X post'));
       if (workerUrl.trim()) {
-        const w = await fetchViaWorker(normalizedUrl, workerUrl);
-        return buildArticleDoc(idPrefix, 'x', normalizedUrl, w);
+        try {
+          const w = await fetchViaWorker(normalizedUrl, workerUrl);
+          return buildArticleDoc(idPrefix, 'x', normalizedUrl, w);
+        } catch (workerErr) {
+          problems.push(messageOf(workerErr, 'Worker extraction'));
+        }
       }
-      throw directErr;
+      // The post page itself often still carries the text as readable HTML.
+      const web = await fetchWebArticle(normalizedUrl, idPrefix).catch(() => undefined);
+      if (web && web.paragraphs.some((p) => p.text.length > 0)) {
+        return buildArticleDoc(idPrefix, 'x', normalizedUrl, web);
+      }
+      throw new Error(problems.join(' '));
     }
   }
 
@@ -764,96 +845,211 @@ export async function importArticleFromUrl(rawUrl: string, workerUrl: string): P
     try {
       return await fetchRedditDirect(normalizedUrl, idPrefix);
     } catch (directErr) {
+      problems.push(messageOf(directErr, 'Reddit'));
       if (workerUrl.trim()) {
-        const w = await fetchViaWorker(normalizedUrl, workerUrl);
-        return buildArticleDoc(idPrefix, 'reddit', normalizedUrl, w);
+        try {
+          const w = await fetchViaWorker(normalizedUrl, workerUrl);
+          return buildArticleDoc(idPrefix, 'reddit', normalizedUrl, w);
+        } catch (workerErr) {
+          problems.push(messageOf(workerErr, 'Worker extraction'));
+        }
       }
       throw new Error(
-        `Reddit blocked direct browser fetch (${directErr instanceof Error ? directErr.message : 'CORS'}). Deploy the included free Cloudflare Worker in Settings for 100% reliable Reddit/Medium extraction.`
+        `${problems.join(' ')} Reddit blocks browser requests from this page. Deploy the included free Cloudflare Worker in Settings, or paste the post text instead.`
       );
     }
   }
 
-  // Medium, Substack, or general Web article
+  // Medium, Substack, or general Web article. A configured Worker only sets the
+  // preferred route; when it fails the reader service below still can succeed.
   if (workerUrl.trim()) {
-    const w = await fetchViaWorker(normalizedUrl, workerUrl);
-    return buildArticleDoc(idPrefix, platform, normalizedUrl, w);
+    try {
+      const w = await fetchViaWorker(normalizedUrl, workerUrl);
+      if (w.paragraphs.length) return buildArticleDoc(idPrefix, platform, normalizedUrl, w);
+    } catch (workerErr) {
+      problems.push(messageOf(workerErr, 'Worker extraction'));
+    }
   }
 
   const web = await fetchWebArticle(normalizedUrl, idPrefix);
   if (!web.paragraphs.length) {
-    throw new Error('No readable article body found. Try another link or add your Cloudflare Worker in Settings.');
+    problems.push('No readable article body was found at this link.');
+    throw new Error(problems.join(' '));
   }
   return buildArticleDoc(idPrefix, platform, normalizedUrl, web);
+}
+
+function messageOf(err: unknown, label: string) {
+  const text = err instanceof Error ? err.message : String(err);
+  return text ? `${label}: ${text}` : `${label} failed.`;
 }
 
 /** A cover lookup may succeed even if the article body is no longer readable. */
 export async function fetchArticleImages(source: string, workerUrl: string): Promise<string[]> {
   const platform = detectPlatform(source);
-  if (!workerUrl.trim() && ['web', 'medium', 'substack'].includes(platform)) {
-    return (await fetchWebArticle(source, 'cover')).coverCandidates;
+  try {
+    const fresh = await importArticleFromUrl(source, workerUrl);
+    return imageUrls([
+      fresh.coverImage,
+      ...(fresh.coverCandidates || []),
+      ...fresh.chapters.flatMap((chapter) => chapter.paragraphs.map((p) => p.imageUrl))
+    ], source);
+  } catch {
+    if (workerUrl.trim() || platform === 'x' || platform === 'reddit') return [];
+    return (await fetchWebArticle(source, `cover-${Date.now()}`)).coverCandidates;
   }
-  const fresh = await importArticleFromUrl(source, workerUrl);
-  return imageUrls([
-    fresh.coverImage,
-    ...(fresh.coverCandidates || []),
-    ...fresh.chapters.flatMap((chapter) => chapter.paragraphs.map((p) => p.imageUrl))
-  ], source);
+}
+
+interface ReaderPayload {
+  title?: string;
+  content: string;
+  images: Record<string, string>;
+}
+
+const MD_IMAGE = /!\[([^\]]*)\]\(\s*<?((?:[^\s()<>]|\([^()]*\))+)>?(?:\s+["'][^"']*["'])?\s*\)/g;
+const MD_LINK = /\[([^\]]+)\]\(\s*<?[^)\s]+>?(?:\s+["'][^"']*["'])?\s*\)/g;
+
+function decodeEntities(text: string) {
+  const area = document.createElement('textarea');
+  area.innerHTML = text;
+  return area.value;
+}
+
+/**
+ * The reader service offers JSON, and plain Markdown when JSON is unavailable.
+ * Ask for JSON first; a text response is parsed as Markdown so one failing
+ * service shape never blocks an import.
+ */
+async function fetchReaderPayload(targetUrl: string): Promise<ReaderPayload | undefined> {
+  const attempts: { accept: string; images: boolean }[] = [
+    { accept: 'application/json', images: true },
+    { accept: 'text/plain', images: false }
+  ];
+  for (const [index, attempt] of attempts.entries()) {
+    try {
+      const res = await timedFetch(
+        `https://r.jina.ai/${targetUrl}`,
+        {
+          headers: {
+            Accept: attempt.accept,
+            ...(attempt.images ? { 'X-With-Images-Summary': 'true' } : {})
+          }
+        },
+        index === 0 ? 12000 : 7000,
+        'The article service'
+      );
+      // A refusal or a rate limit will not change shape on a second request.
+      if (res.status === 401 || res.status === 403 || res.status === 429 || res.status >= 500) return undefined;
+      if (!res.ok) continue;
+      if (attempt.images) {
+        const raw = await res.text();
+        let data: Record<string, unknown> | undefined;
+        try {
+          data = JSON.parse(raw);
+        } catch {
+          // Not JSON after all. Treat it as Markdown if it looks like text.
+          if (raw.length > 200 && !raw.trimStart().startsWith('<')) {
+            return { title: raw.match(/^Title:\s*(.+)$/m)?.[1]?.trim(), content: raw, images: {} };
+          }
+          continue;
+        }
+        const payload = (data?.data ?? data) as Record<string, unknown> | undefined;
+        const content = typeof payload?.content === 'string' ? payload.content : '';
+        if (!content.trim()) continue;
+        return {
+          title: typeof payload?.title === 'string' ? payload.title : undefined,
+          content,
+          images: (payload?.images as Record<string, string>) || {}
+        };
+      }
+      const text = await res.text();
+      if (text.length < 120) continue;
+      return {
+        title: text.match(/^Title:\s*(.+)$/m)?.[1]?.trim(),
+        content: text,
+        images: {}
+      };
+    } catch {
+      // A timeout on the first shape leaves too little time to try the second.
+      if (index === 0) return undefined;
+    }
+  }
+  return undefined;
+}
+
+/** Turn the reader's Markdown into reading blocks, keeping pictures in reading order. */
+function markdownBlocks(markdown: string, idPrefix: string, pageUrl: string): TextParagraph[] {
+  const out: TextParagraph[] = [];
+  let idx = 0;
+  const body = markdown
+    .replace(/^(?:Title|URL Source|Published Time|Markdown Content):[^\n]*\n?/gim, '')
+    // A picture wrapped in a link is still the article's picture; keep it as a plain image.
+    .replace(/\[(!\[[^\]]*\]\([^)]+\))\]\([^)]+\)/g, '$1');
+  for (const raw of body.split(/\n{2,}/)) {
+    const block = raw.trim();
+    if (!block) continue;
+    const images = [...block.matchAll(MD_IMAGE)]
+      .map((match) => ({ src: normalizeImageUrl(match[2], pageUrl), alt: decodeEntities(match[1]).trim() }))
+      .filter((image): image is { src: string; alt: string } => !!image.src);
+    const caption = images.find((image) => image.alt)?.alt;
+    for (const image of images) {
+      out.push({ id: `${idPrefix}-img-${idx++}`, text: '', imageUrl: image.src, imageCaption: caption });
+    }
+    const text = decodeEntities(
+      block
+        .replace(MD_IMAGE, '')
+        .replace(MD_LINK, '$1')
+        .replace(/^\s*#{1,6}\s+/gm, '')
+        .replace(/^\s*>\s?/gm, '')
+        .replace(/(\*\*|__)(.*?)\1/g, '$2')
+        .replace(/`{1,3}([^`]+)`{1,3}/g, '$1')
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (text.length < 2) continue;
+    out.push({
+      id: `${idPrefix}-j-${idx++}`,
+      text,
+      isHeading: /^#{1,4}\s+/.test(raw),
+      isQuote: raw.startsWith('>')
+    });
+    // One very long page should not create a document too large to read or save.
+    if (out.length >= 400) break;
+  }
+  return out;
 }
 
 async function fetchWebArticle(normalizedUrl: string, idPrefix: string) {
   const [reader, metadata] = await Promise.all([
-    fetch(`https://r.jina.ai/${normalizedUrl}`, {
-      headers: { Accept: 'application/json', 'X-With-Images-Summary': 'true' },
-      signal: AbortSignal.timeout(15000)
-    }).then(async (res) => res.ok ? (await res.json()).data : undefined).catch(() => undefined),
+    fetchReaderPayload(normalizedUrl),
     fetchMetadata(normalizedUrl, true)
   ]);
-  const contentText: string = typeof reader?.content === 'string' ? reader.content : '';
-  const title: string = reader?.title || metadata?.title || new URL(normalizedUrl).hostname;
   const dom = metadata?.html ? new DOMParser().parseFromString(metadata.html, 'text/html') : null;
+  const title: string = reader?.title || metadata?.title || new URL(normalizedUrl).hostname;
 
-  const candidates: unknown[] = [metadata?.image, reader?.image];
+  const candidates: unknown[] = [metadata?.image];
   if (dom) candidates.push(...extractImages(dom, normalizedUrl));
   for (const [label, image] of Object.entries(reader?.images || {})) {
     if (!/\b(?:avatar|icon|logo|badge|profile|headshot)\b/i.test(label)) {
       candidates.push(/^https?:\/\//i.test(label) ? label : image);
     }
   }
-  // The article's own pictures, in reading order, before the page's markup.
-  for (const match of contentText.matchAll(/!\[([^\]]*)\]\(<?((?:[^\s()<>]|\([^()]*\))+)>?(?:\s+["'][^)]*["'])?\)/g)) {
-    if (!/avatar|logo|icon|badge/i.test(match[1])) candidates.push(match[2]);
-  }
   const coverCandidates = imageUrls(candidates, normalizedUrl);
 
-  const paragraphs: TextParagraph[] = contentText
-    .split(/\n{2,}/)
-    .map((block) => block.trim())
-    .filter((block) => block.length > 2 && !block.startsWith('!['))
-    .slice(0, 260)
-    .map((block, idx) => {
-      const isHeading = /^#{1,4}\s+/.test(block);
-      const isQuote = block.startsWith('>');
-      const cleaned = block
-        .replace(/^#{1,4}\s+/, '')
-        .replace(/^>\s*/, '')
-        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-        .replace(/\*\*([^*]+)\*\*/g, '$1')
-        .trim();
-      return { id: `${idPrefix}-j-${idx}`, text: cleaned, isHeading, isQuote };
-    })
-    .filter((p) => p.text.length > 1);
-
-  if (!paragraphs.length && dom) {
+  let paragraphs = reader?.content ? markdownBlocks(reader.content, idPrefix, normalizedUrl) : [];
+  if (!paragraphs.some((p) => p.text.length > 1) && dom) {
     const parsed = new Readability(dom).parse();
-    if (parsed?.content) paragraphs.push(...htmlToParagraphs(parsed.content, idPrefix));
+    if (parsed?.content) paragraphs = htmlToParagraphs(parsed.content, idPrefix, normalizedUrl);
   }
+  // Inline pictures also make good covers, after the page's own lead image.
+  for (const p of paragraphs) if (p.imageUrl) candidates.push(p.imageUrl);
+  if (candidates.length > 1) coverCandidates.push(...imageUrls(candidates.slice(1), normalizedUrl));
 
   return {
     title,
     author: new URL(normalizedUrl).hostname.replace(/^www\./, ''),
     coverImage: coverCandidates[0],
-    coverCandidates,
+    coverCandidates: [...new Set(coverCandidates)],
     paragraphs
   };
 }

@@ -741,7 +741,7 @@ test('full-bleed portrait, wide original, offline cover, automatic repair and st
   const cover = page.locator('.latest-item .book-cover img');
   await cover.waitFor();
   assert.equal(await attempts(), 1);
-  // A 16:9 image is shown whole in a 2:3 jacket, over its own edge colours, with the title below.
+  // Latest articles is a 16:9 card where the photo bleeds edge to edge; the title stays below.
   assert.ok(
     await cover.evaluate(
       async (el) => {
@@ -751,10 +751,9 @@ test('full-bleed portrait, wide original, offline cover, automatic repair and st
         const caption = el.closest('.shelf-item').querySelector('.original-caption');
         return el.src.startsWith('data:image/') &&
           Math.abs(el.naturalWidth / el.naturalHeight - 16 / 9) < 0.01 &&
-          Math.abs(frame.width / frame.height - 2 / 3) < 0.01 &&
+          Math.abs(frame.width / frame.height - 16 / 9) < 0.02 &&
           ['top', 'left', 'width', 'height'].every((key) => Math.abs(box[key] - frame[key]) < 1) &&
-          getComputedStyle(el).objectFit === 'contain' &&
-          getComputedStyle(el.parentElement).backgroundImage.includes('rgb(190, 134, 110)') &&
+          getComputedStyle(el).objectFit === 'cover' &&
           !el.parentElement.textContent.includes('An article') &&
           caption.innerText.includes('An article') && caption.getBoundingClientRect().top >= frame.bottom;
       }
@@ -998,6 +997,79 @@ test('an online-only cover falls back to the public resizer instead of a pattern
   assert.equal(await page.evaluate(() => sessionStorage.proxy), 'yes');
   assert.ok(await cover.getAttribute('src'));
   assert.equal(await button('Find cover').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('a web article keeps the pictures inside its body, at full size', async (t) => {
+  const { page, view, click, errors } = await reader(t);
+  await page.addInitScript(() => {
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      const url = String(input);
+      if (url.startsWith('https://api.microlink.io/')) return Response.json({ data: {} });
+      if (url.startsWith('https://r.jina.ai/')) {
+        return Response.json({
+          data: {
+            title: 'Along the wall',
+            content:
+              'The wall runs east for a mile, past the old gate.\n\n' +
+              '![The gate at dusk](https://paper.test/photos/thumb/doors/888px-gate.jpg?utm_source=paper)\n\n' +
+              'Beyond it the path turns north and the town falls away.\n\n' +
+              '[![Second view](https://paper.test/photos/thumb/rooms/640px-room.jpg)](https://paper.test/file/room)\n\n' +
+              'A second paragraph closes the walk.'
+          }
+        });
+      }
+      if (url.startsWith('https://paper.test/photos/'))
+        return new Response(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="888" height="500"><rect width="888" height="500" fill="#8a7f6d"/></svg>',
+          { headers: { 'Content-Type': 'image/svg+xml' } }
+        );
+      return nativeFetch(input, options);
+    };
+  });
+  await page.goto(page.url() + '?add=https://paper.test/wall');
+  await view.waitFor();
+  // The images are paragraphs of the article, in reading order, with their captions.
+  await page.waitForFunction(() => document.querySelectorAll('.text-viewport figure img').length === 2);
+  const figures = view.locator('figure img');
+  assert.equal(await figures.count(), 2);
+  assert.equal(await figures.nth(0).getAttribute('src'), 'https://paper.test/photos/thumb/doors/888px-gate.jpg');
+  assert.equal(await figures.nth(1).getAttribute('src'), 'https://paper.test/photos/thumb/rooms/640px-room.jpg');
+  assert.equal(await view.locator('figure').first().locator('figcaption').innerText(), 'The gate at dusk');
+  assert.equal(await view.locator('figure').nth(1).locator('figcaption').innerText(), 'Second view');
+  assert.deepEqual(errors, []);
+});
+
+test('an unreachable reader service still imports through page metadata', async (t) => {
+  const { page, view, click, errors } = await reader(t);
+  await page.addInitScript(() => {
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      const url = String(input);
+      if (url.startsWith('https://r.jina.ai/')) throw new TypeError('Failed to fetch');
+      if (url.startsWith('https://api.microlink.io/')) {
+        return Response.json({
+          data: {
+            title: 'The old mill',
+            article: '<article><h2>A mill by the river</h2><p>' +
+              'The wheel had not turned for forty years. '.repeat(12) +
+              '</p><img src="/mill.jpg" alt="The mill wheel"></article>'
+          }
+        });
+      }
+      if (url === 'https://paper.test/mill.jpg')
+        return new Response(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#7a6a55"/></svg>',
+          { headers: { 'Content-Type': 'image/svg+xml' } }
+        );
+      return nativeFetch(input, options);
+    };
+  });
+  await page.goto(page.url() + '?add=https://paper.test/mill');
+  await view.waitFor();
+  await view.getByText('The wheel had not turned for forty years.').first().waitFor();
+  assert.equal(await view.locator('figure img').count(), 1);
   assert.deepEqual(errors, []);
 });
 

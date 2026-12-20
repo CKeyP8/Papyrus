@@ -137,18 +137,84 @@ async function handleImageProxy(targetUrl) {
   });
 }
 
+const BROWSER_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'Accept-Language': 'en-US,en;q=0.9'
+};
+
+/** Site banners, avatars and sprites are never the article photo. */
+const SKIP_IMAGE = /(?:^|[/_.\-])(?:logo|icon|avatar|sprite|placeholder|badge|favicon|pixel|spacer|1x1)(?:[/_.\-?&=]|$)/i;
+
+function metaContent(html, patterns) {
+  for (const pattern of patterns) {
+    const match = html.match(pattern);
+    if (match && match[1]) return match[1].replace(/&amp;/g, '&').trim();
+  }
+  return undefined;
+}
+
+function absolute(value, base) {
+  if (!value) return undefined;
+  try {
+    const url = new URL(value.replace(/&amp;/g, '&'), base);
+    return /^https?:$/.test(url.protocol) ? url.toString() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Best-effort picture list, used when the client has no DOM to parse (JSON mode). */
+function imagesFromHtml(html, base) {
+  const found = [];
+  const add = (value) => {
+    const url = absolute(value, base);
+    if (url && !SKIP_IMAGE.test(url) && !found.includes(url)) found.push(url);
+  };
+  add(
+    metaContent(html, [
+      /<meta[^>]+property=["']og:image:secure_url["'][^>]+content=["']([^"']+)["']/i,
+      /<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i,
+      /<meta[^>]+name=["']og:image["'][^>]+content=["']([^"']+)["']/i,
+      /<meta[^>]+name=["']twitter:image(?::src)?["'][^>]+content=["']([^"']+)["']/i
+    ])
+  );
+  for (const match of html.matchAll(/<img\b[^>]*>/gi)) {
+    const tag = match[0];
+    const src =
+      tag.match(/data-src=["']([^"']+)["']/i)?.[1] ||
+      tag.match(/data-lazy-src=["']([^"']+)["']/i)?.[1] ||
+      tag.match(/data-original=["']([^"']+)["']/i)?.[1] ||
+      tag.match(/\ssrc=["']([^"']+)["']/i)?.[1];
+    if (!src) continue;
+    const width = Number(tag.match(/width=["']?(\d+)/i)?.[1] || 0);
+    const height = Number(tag.match(/height=["']?(\d+)/i)?.[1] || 0);
+    if ((width && width < 160) || (height && height < 100)) continue;
+    add(src);
+    if (found.length >= 14) break;
+  }
+  return found;
+}
+
 async function handleWeb(targetUrl) {
   const res = await fetch(targetUrl, {
     redirect: 'follow',
-    headers: {
-      'User-Agent':
-        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
-      Accept: 'text/html,application/xhtml+xml'
-    }
+    headers: BROWSER_HEADERS,
+    signal: AbortSignal.timeout(15000)
   });
   if (!res.ok) return jsonResponse({ error: `Origin returned ${res.status}` }, res.status);
+  const type = (res.headers.get('content-type') || '').toLowerCase();
   const html = await res.text();
-  return jsonResponse({ html });
+  if (type && !/html|xml|text\/plain/.test(type)) {
+    return jsonResponse({ error: `Origin returned ${type}` }, 415);
+  }
+  const title = metaContent(html, [
+    /<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i,
+    /<title[^>]*>([^<]+)<\/title>/i
+  ]);
+  const coverCandidates = imagesFromHtml(html, res.url || targetUrl);
+  return jsonResponse({ html, title, coverImage: coverCandidates[0], coverCandidates });
 }
 
 export default {

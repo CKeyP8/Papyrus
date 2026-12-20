@@ -273,6 +273,11 @@
   left: 10px;
   top: 35px;
 }
+.shelf-item:has(.is-wide) .shelf-new {
+  left: auto;
+  right: 82px;
+  top: 16px;
+}
 .find-cover {
   color: var(--blue);
   background: var(--tint);
@@ -314,7 +319,7 @@
   flex-shrink: 0;
   scroll-snap-align: start;
 }
-/* Same jacket as the grid, a little smaller so the next article peeks in. */
+/* 16:9 article cards, sized so the next one peeks in from the edge. */
 .latest-item {
-  width: min(36vw, 150px);
+  width: min(66vw, 260px);
 }

@@ -191,14 +191,17 @@ export function fillsJacket(aspect?: number) {
 
 /**
  * SmartBookCover:
- * A 2:3 jacket for every kind of item. The original image fills it when its shape is
- * close to 2:3, otherwise it is shown whole over its own edge colours. Items without an
- * image get a generative pattern seeded by the title. Titles live in the shelf caption.
+ * A 2:3 jacket for the grid. The original image fills it when its shape is close to 2:3,
+ * otherwise it is shown whole over its own edge colours so wide writing stays readable.
+ * `wide` is the 16:9 card used by Latest articles, where the photo bleeds edge to edge.
+ * Items without an image get a generative pattern seeded by the title. Titles live in
+ * the shelf caption, never on the cover.
  */
 export const SmartBookCover: React.FC<{
   doc: PapyrusDocument;
   compact?: boolean;
-}> = ({ doc, compact = false }) => {
+  wide?: boolean;
+}> = ({ doc, compact = false, wide = false }) => {
   const meta = PLATFORM_META[doc.platform];
   const isArticle = doc.kind === 'article';
   const { imgRef, active, loaded, onLoad, onError } = useResilientImage(
@@ -207,14 +210,16 @@ export const SmartBookCover: React.FC<{
   );
   // The stored size fixes the layout before the image arrives. Older covers learn it on load.
   const aspect = doc.coverAspect ?? (loaded ? loaded.width / loaded.height : undefined);
-  const fill = fillsJacket(aspect);
+  const fill = wide || fillsJacket(aspect);
   const palette = coverPalette(doc.title);
   const blurredBackdrop = Boolean(active && !fill && !doc.coverEdges);
 
   return (
     <div
-      className={`book-cover ${isArticle ? 'is-article' : ''} ${active ? (fill ? 'is-filled' : 'is-fitted') : 'is-pattern'} w-full aspect-[2/3] ${
-        compact ? 'rounded-[4px]' : 'rounded-[5px_9px_9px_5px]'
+      className={`book-cover ${isArticle ? 'is-article' : ''} ${wide ? 'is-wide' : ''} ${
+        active ? (fill ? 'is-filled' : 'is-fitted') : 'is-pattern'
+      } w-full ${wide ? 'aspect-video rounded-[14px]' : 'aspect-[2/3]'} ${
+        compact ? 'rounded-[4px]' : !wide ? 'rounded-[5px_9px_9px_5px]' : ''
       } relative overflow-hidden`}
       style={{ background: active ? doc.coverEdges || '#E9E5DD' : palette.bg }}
     >
@@ -245,21 +250,24 @@ export const SmartBookCover: React.FC<{
       )}
       {!compact && isArticle && (
         <span
-          className="cover-badge absolute left-2 top-2 z-10 inline-flex items-center justify-center w-[22px] h-[22px] rounded-full"
+          className={`cover-badge absolute left-2 top-2 z-10 inline-flex items-center justify-center rounded-full ${
+            wide ? 'gap-1 px-2 py-[3px] text-[10px] font-semibold' : 'w-[22px] h-[22px]'
+          }`}
           style={{
             background: 'rgba(0,0,0,.5)',
             color: '#fff',
             backdropFilter: 'blur(10px)',
             WebkitBackdropFilter: 'blur(10px)'
           }}
-          aria-label={meta.label}
+          aria-label={wide ? undefined : meta.label}
           title={meta.label}
         >
           {meta.svgPath ? (
-            <PlatformGlyph platform={doc.platform} size={12} color="#fff" />
+            <PlatformGlyph platform={doc.platform} size={wide ? 9 : 12} color="#fff" />
           ) : (
             <span className="text-[8px] font-bold font-ui">{meta.label}</span>
           )}
+          {wide && meta.svgPath && <span>{meta.label}</span>}
         </span>
       )}
     </div>
