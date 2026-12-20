@@ -112,6 +112,10 @@ export interface PapyrusDocument {
   /** Original post cover / EPUB cover / PDF page-1 thumbnail (data URL or remote URL) */
   coverImage?: string;
   coverTone?: string;
+  /** Width / height of the stored cover, so the shelf lays it out before it loads. */
+  coverAspect?: number;
+  /** Colours sampled from the cover's edges, used to fill the space around a fitted image. */
+  coverEdges?: string;
   /** Keep source URLs for retry until the article has an offline cover. */
   coverCandidates?: string[];
   /** True for a source image, false for the generated fallback. */

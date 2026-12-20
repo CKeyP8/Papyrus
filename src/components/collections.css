@@ -269,12 +269,7 @@
   box-shadow: 0 0 0 2px #fff;
   z-index: 11;
 }
-.shelf-item:has(.is-wide) .shelf-new {
-  left: auto;
-  right: 82px;
-  top: 16px;
-}
-.shelf-item:has(.book-cover:not(.is-wide) .cover-badge) .shelf-new {
+.shelf-item:has(.cover-badge) .shelf-new {
   left: 10px;
   top: 35px;
 }
@@ -318,4 +313,8 @@
 .shelf-row-scroll > * {
   flex-shrink: 0;
   scroll-snap-align: start;
+}
+/* Same jacket as the grid, a little smaller so the next article peeks in. */
+.latest-item {
+  width: min(36vw, 150px);
 }

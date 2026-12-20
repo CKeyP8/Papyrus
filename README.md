@@ -5,7 +5,8 @@ A calm, offline-first personal iOS reader (PWA) for **EPUB books**, **PDF docume
 ## Features
 
 - **Unified Local Library (IndexedDB + Offline PWA):** Upload `.epub` and `.pdf` files directly from the iPhone **Files** app. Books, highlights, notes, bookmarks, and AI summaries live locally on your device.
-- **Article covers** stay wide in Latest articles. The library grid uses a centered, full-bleed 2:3 crop with the title and author below it. Papyrus saves the uncropped image for offline reading when the source permits it.
+- **Covers everywhere:** Every item is a 2:3 jacket, in Latest articles and in the library grid, with the title and author below it. An image whose shape is close to 2:3 fills the jacket; a wide article photo or a drawing is shown whole over colours sampled from its own edges, so its writing is never cropped away. Papyrus scores the page's images (lead photo over logos and avatars), fetches up to three in parallel, retries through the optional Worker and a public image resizer, and saves a local copy for offline reading.
+- **Reading fills the screen:** With the bars hidden, Long scroll runs edge to edge under the status bar and the home indicator. Text still begins below the clock, and reading positions are measured from that line.
 - **Dynamic Platform Filter Pills:** Filter pills stay hidden until you add at least one item from that platform/format.
 - **Apple Books-Style EPUB & Article Reader:** 4 iOS reading themes (*Paper, Sepia, Quiet, Midnight OLED*), 4 typefaces, dynamic font size/spacing/margins, Pages and Long scroll modes, highlights (4 colors) + Markdown-exportable Notebook, bookmarks, and in-document search.
 - **PDFKit-Inspired PDF Reader:** HiDPI PDF.js canvas rendering, Pages & Long scroll, Zoom (with double-tap), **Auto-Crop Margins**, 4 PDF color filters (*Original, Sepia, Smart Dark, OLED*), page list/outline, and full-text search.

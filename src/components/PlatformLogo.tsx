@@ -181,65 +181,52 @@ export function useResilientImage(rawSrc?: string, article?: PapyrusDocument) {
 }
 
 /**
+ * Whether an image of this width / height fills a 2:3 jacket. Filling may crop at most
+ * an eighth of it; anything wider or taller is shown whole, so writing and
+ * diagrams in wide article images stay readable. 0.56–0.80 covers Letter and A4 pages.
+ */
+export function fillsJacket(aspect?: number) {
+  return aspect !== undefined && aspect >= 0.56 && aspect <= 0.8;
+}
+
+/**
  * SmartBookCover:
- * Uses the original post/book/PDF cover when present and loadable. Otherwise shows a
- * generative pattern cover seeded by the title. Article titles live in the shelf caption.
- * `wide` is the 16:9 article card; the default is a book with a spine.
+ * A 2:3 jacket for every kind of item. The original image fills it when its shape is
+ * close to 2:3, otherwise it is shown whole over its own edge colours. Items without an
+ * image get a generative pattern seeded by the title. Titles live in the shelf caption.
  */
 export const SmartBookCover: React.FC<{
   doc: PapyrusDocument;
   compact?: boolean;
-  wide?: boolean;
-}> = ({ doc, compact = false, wide = false }) => {
+}> = ({ doc, compact = false }) => {
   const meta = PLATFORM_META[doc.platform];
   const isArticle = doc.kind === 'article';
   const { imgRef, active, loaded, onLoad, onError } = useResilientImage(
     doc.hasOriginalCover ? doc.coverImage : undefined,
     isArticle ? doc : undefined
   );
-  const showOriginal = Boolean(active);
-  // Crop only at display time so the reader and Latest articles keep the full image.
-  const useContain = !isArticle || (wide && loaded && loaded.width / loaded.height < 1.15);
-  const showBlurredBackdrop = Boolean(showOriginal && isArticle && useContain && loaded && !doc.coverTone);
+  // The stored size fixes the layout before the image arrives. Older covers learn it on load.
+  const aspect = doc.coverAspect ?? (loaded ? loaded.width / loaded.height : undefined);
+  const fill = fillsJacket(aspect);
   const palette = coverPalette(doc.title);
-  const background = doc.coverTone || palette.bg;
-  const shape = wide
-    ? 'aspect-video rounded-[14px]'
-    : `aspect-[2/3] ${compact ? 'rounded-[4px]' : 'rounded-[5px_9px_9px_5px]'}`;
-  const iconOnly = !wide || doc.platform === 'x';
-  const badge = (
-    <span
-      className={`cover-badge absolute left-2 top-2 z-10 inline-flex items-center justify-center gap-1 rounded-full text-[10px] font-semibold font-ui ${
-        iconOnly ? 'w-[22px] h-[22px] p-0' : 'px-2 py-[3px]'
-      }`}
-      style={{
-        background: 'rgba(0,0,0,.5)',
-        color: '#fff',
-        backdropFilter: 'blur(10px)',
-        WebkitBackdropFilter: 'blur(10px)'
-      }}
-      aria-label={iconOnly ? meta.label : undefined}
-      title={meta.label}
-    >
-      {meta.svgPath && <PlatformGlyph platform={doc.platform} size={iconOnly ? 12 : 9} color="#fff" />}
-      {!iconOnly && meta.label}
-    </span>
-  );
+  const blurredBackdrop = Boolean(active && !fill && !doc.coverEdges);
 
   return (
     <div
-      className={`book-cover ${isArticle ? 'is-article' : ''} ${wide ? 'is-wide' : ''} w-full ${shape} relative overflow-hidden`}
-      style={{ background: showOriginal ? background : palette.bg }}
+      className={`book-cover ${isArticle ? 'is-article' : ''} ${active ? (fill ? 'is-filled' : 'is-fitted') : 'is-pattern'} w-full aspect-[2/3] ${
+        compact ? 'rounded-[4px]' : 'rounded-[5px_9px_9px_5px]'
+      } relative overflow-hidden`}
+      style={{ background: active ? doc.coverEdges || '#E9E5DD' : palette.bg }}
     >
-      {showOriginal && active ? (
+      {active ? (
         <>
-          {showBlurredBackdrop && (
+          {blurredBackdrop && (
             <img
               src={active.src}
               alt=""
               aria-hidden="true"
               referrerPolicy={active.referrerPolicy}
-              className="absolute inset-0 w-full h-full object-cover blur-xl scale-125 brightness-[0.45] pointer-events-none"
+              className="absolute inset-0 w-full h-full object-cover blur-lg scale-125 brightness-[0.92] saturate-[1.1] pointer-events-none"
             />
           )}
           <img
@@ -248,28 +235,32 @@ export const SmartBookCover: React.FC<{
             src={active.src}
             alt={compact ? '' : doc.title}
             referrerPolicy={active.referrerPolicy}
-            className={`absolute inset-0 w-full h-full object-center ${useContain ? 'object-contain' : 'object-cover'}`}
+            className={`absolute inset-0 w-full h-full object-center ${fill ? 'object-cover' : 'object-contain'}`}
             onLoad={onLoad}
             onError={onError}
           />
         </>
       ) : (
-        <GenerativeCover seed={doc.title} wide={wide} />
+        <GenerativeCover seed={doc.title} />
       )}
-      {!compact && (wide || isArticle) && badge}
-      {!compact && !showOriginal && !wide && !isArticle && (
-        <div
-          className="absolute inset-0 z-[5] flex flex-col justify-between p-2.5 pl-3.5"
-          style={{ color: palette.fg }}
+      {!compact && isArticle && (
+        <span
+          className="cover-badge absolute left-2 top-2 z-10 inline-flex items-center justify-center w-[22px] h-[22px] rounded-full"
+          style={{
+            background: 'rgba(0,0,0,.5)',
+            color: '#fff',
+            backdropFilter: 'blur(10px)',
+            WebkitBackdropFilter: 'blur(10px)'
+          }}
+          aria-label={meta.label}
+          title={meta.label}
         >
-          <span className="text-[8.5px] font-semibold uppercase tracking-[.14em] opacity-75 font-ui">
-            {meta.label}
-          </span>
-          <span>
-            <span className="block font-display font-bold text-[14px] leading-[1.15] line-clamp-4">{doc.title}</span>
-            <span className="block text-[9.5px] mt-1 opacity-80 truncate font-ui">{doc.author}</span>
-          </span>
-        </div>
+          {meta.svgPath ? (
+            <PlatformGlyph platform={doc.platform} size={12} color="#fff" />
+          ) : (
+            <span className="text-[8px] font-bold font-ui">{meta.label}</span>
+          )}
+        </span>
       )}
     </div>
   );

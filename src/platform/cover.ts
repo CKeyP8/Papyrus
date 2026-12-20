@@ -26,7 +26,16 @@ export function workerImageProxyUrl(src: string, workerUrl?: string): string | n
   return `${base}/?img=${encodeURIComponent(src)}`;
 }
 
-/** Ordered loading attempts: direct without referrer, direct with default referrer, then optional worker proxy. */
+/**
+ * Public image resizer (images.weserv.nl) that answers with CORS headers. It lets the
+ * app keep an offline copy of covers from hosts that refuse CORS, even without a worker.
+ */
+export function publicImageProxyUrl(src: string): string | null {
+  if (!/^https?:\/\//i.test(src)) return null;
+  return `https://wsrv.nl/?url=${encodeURIComponent(src)}&w=1400&h=1400&fit=inside&we`;
+}
+
+/** Ordered loading attempts: direct without referrer, direct with default referrer, the worker proxy, then the public resizer. */
 export function coverImageCandidates(raw?: string, workerUrl?: string): CoverCandidate[] {
   const src = sanitizeCoverUrl(raw);
   if (!src) return [];
@@ -39,10 +48,15 @@ export function coverImageCandidates(raw?: string, workerUrl?: string): CoverCan
   ];
   const proxied = workerImageProxyUrl(src, workerUrl);
   if (proxied) out.push({ src: proxied, referrerPolicy: 'no-referrer' });
+  // An online-only cover can still be hotlink-blocked. The public resizer fetches
+  // it on the app's behalf, so the cover shows instead of falling back to a pattern.
+  const shared = publicImageProxyUrl(src);
+  if (shared) out.push({ src: shared, referrerPolicy: 'no-referrer' });
   return out;
 }
 
 async function fetchImageBlob(url: string, timeoutMs: number): Promise<Blob | null> {
+  if (timeoutMs <= 0) return null;
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -84,7 +98,7 @@ function decodeImage(
         img.removeAttribute('src');
         reject(new Error('Image decode timed out'));
       });
-    }, timeoutMs);
+    }, Math.max(1, timeoutMs));
     // In WebKit, load can fire while a pending decode() still owns the pixels.
     // Racing the two produces a correctly sized but fully transparent canvas.
     img.onload = async () => {
@@ -147,11 +161,202 @@ function encodeCanvas(canvas: HTMLCanvasElement): string | null {
   return jpeg.startsWith('data:image/') ? jpeg : null;
 }
 
-/** Retain a short list of alternatives until a local copy is safe to use offline. */
+// ------------------------------------------------------------------ Choosing a cover
+
+/** Path words that usually mean a site logo, an icon or a stock placeholder. */
+const LOGO_HINT =
+  /(?:^|[/_.\-=])(?:logos?|icons?|avatars?|sprites?|placeholders?|badges?|branding|favicon|wordmark|masthead|default[-_]?(?:image|share|og|thumb|cover)?|no[-_]?image)(?:[/_.\-?&=@]|$)/i;
+
+interface Probe {
+  src: string;
+  img: HTMLImageElement;
+  /** Pixels can be read, so an offline copy can be stored. */
+  local: boolean;
+  objectUrl?: string;
+  score: number;
+}
+
+function usableImage(img: HTMLImageElement, remote: boolean) {
+  const w = img.naturalWidth;
+  const h = img.naturalHeight;
+  if (!remote) return w >= 1 && h >= 1;
+  const ratio = w / h;
+  // Thin banners, dividers and tracking pixels are never a cover.
+  return w >= 160 && h >= 100 && ratio <= 4 && ratio >= 0.25;
+}
+
+function scoreImage(img: HTMLImageElement, src: string, index: number, local: boolean) {
+  const w = img.naturalWidth;
+  const h = img.naturalHeight;
+  const ratio = w / h;
+  let score = Math.min(1, (w * h) / (1200 * 675));
+  const path = src.replace(/^https?:\/\/[^/]+/i, '');
+  // A file named logo/icon wins on size easily; the article photo must still beat it.
+  if (/^https?:/i.test(src) && LOGO_HINT.test(path)) score -= 1.2;
+  // Small squares are nearly always avatars or site icons.
+  if (Math.abs(ratio - 1) < 0.08 && Math.max(w, h) < 500) score -= 0.35;
+  // Lead photos are landscape; a portrait or square image is usually incidental.
+  if (ratio >= 1.3 && ratio <= 2.2) score += 0.1;
+  if (!local) score -= 0.15;
+  // The page's own preferred image (og:image, cover media) comes first.
+  return score - index * 0.04;
+}
+
+/** Load one candidate: direct, worker, then the public proxy, and a display-only copy last. */
+async function probe(src: string, index: number, workerUrl: string | undefined, deadline: number): Promise<Probe | null> {
+  const remaining = () => Math.min(6000, deadline - Date.now());
+  const remote = /^https?:\/\//i.test(src);
+  if (!remote) {
+    try {
+      const img = await decodeImage(src, remaining());
+      if (!usableImage(img, false) || isEmptyFrame(img)) return null;
+      return { src, img, local: true, score: scoreImage(img, src, index, true) };
+    } catch {
+      return null;
+    }
+  }
+  let fetchedDirectly = false;
+  // Decode every response, including the proxies'. A successful HTTP response can
+  // still contain an error page, a tracking pixel, or a corrupt image.
+  for (const url of [src, workerImageProxyUrl(src, workerUrl), publicImageProxyUrl(src)]) {
+    if (!url || remaining() <= 0) continue;
+    const blob = await fetchImageBlob(url, remaining());
+    if (!blob) continue;
+    if (url === src) fetchedDirectly = true;
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const img = await decodeImage(objectUrl, remaining());
+      if (usableImage(img, true) && !isEmptyFrame(img)) {
+        return { src, img, local: true, objectUrl, score: scoreImage(img, src, index, true) };
+      }
+    } catch {
+      // Try the next route.
+    }
+    URL.revokeObjectURL(objectUrl);
+  }
+  // The host answered with something that is not an image.
+  if (fetchedDirectly) return null;
+  // Some publishers permit <img> display but not CORS/canvas copies.
+  for (const candidate of coverImageCandidates(src)) {
+    if (remaining() <= 0) break;
+    try {
+      const img = await decodeImage(src, remaining(), candidate.referrerPolicy);
+      if (usableImage(img, true)) return { src, img, local: false, score: scoreImage(img, src, index, false) };
+    } catch {
+      // Try the next referrer policy.
+    }
+  }
+  return null;
+}
+
+/** Try candidates three at a time and keep the best one that decodes. */
+async function pickBest(sources: string[], workerUrl: string | undefined, deadline: number) {
+  const found: Probe[] = [];
+  let best: Probe | null = null;
+  for (let i = 0; i < sources.length && Date.now() < deadline; i += 3) {
+    const batch = await Promise.all(sources.slice(i, i + 3).map((src, j) => probe(src, i + j, workerUrl, deadline)));
+    for (const p of batch) {
+      if (!p) continue;
+      found.push(p);
+      if (!best || p.score > best.score) best = p;
+    }
+    // A large local photo is good enough. Otherwise look further down the list.
+    if (best?.local && best.score >= 0.3) break;
+  }
+  return {
+    best,
+    release: () => found.forEach((p) => p.objectUrl && URL.revokeObjectURL(p.objectUrl))
+  };
+}
+
+function rgbOf(ctx: CanvasRenderingContext2D, img: HTMLImageElement, sx: number, sy: number, sw: number, sh: number) {
+  ctx.clearRect(0, 0, 1, 1);
+  ctx.drawImage(img, sx, sy, Math.max(1, sw), Math.max(1, sh), 0, 0, 1, 1);
+  const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+  // Transparent edges read as the library background instead of black.
+  if (a < 40) return 'rgb(236,232,224)';
+  return `rgb(${r},${g},${b})`;
+}
+
+/** The colours just outside a fitted image: top and bottom for wide art, left and right for tall art. */
+function edgeColours(img: HTMLImageElement): string | undefined {
+  const w = img.naturalWidth;
+  const h = img.naturalHeight;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return undefined;
+  try {
+    if (w / h > 2 / 3) {
+      const strip = Math.max(1, Math.round(h * 0.04));
+      return `linear-gradient(180deg,${rgbOf(ctx, img, 0, 0, w, strip)},${rgbOf(ctx, img, 0, h - strip, w, strip)})`;
+    }
+    const strip = Math.max(1, Math.round(w * 0.04));
+    return `linear-gradient(90deg,${rgbOf(ctx, img, 0, 0, strip, h)},${rgbOf(ctx, img, w - strip, 0, strip, h)})`;
+  } catch {
+    return undefined;
+  }
+}
+
+function storeFrame(doc: PapyrusDocument, img: HTMLImageElement) {
+  const w = img.naturalWidth;
+  const h = img.naturalHeight;
+  // Keep enough detail for a sharp 2:3 jacket of wide artwork on a 3x screen.
+  const limit = w > h ? 1400 : 1100;
+  const scale = Math.min(1, limit / Math.max(w, h));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(w * scale));
+  canvas.height = Math.max(1, Math.round(h * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  const frame = encodeCanvas(canvas);
+  if (!frame) return;
+  doc.coverImage = frame;
+  doc.coverEdges = edgeColours(img);
+
+  canvas.width = 1;
+  canvas.height = 2;
+  ctx.drawImage(img, 0, 0, 1, 2);
+  const colors = ctx.getImageData(0, 0, 1, 2).data;
+  const tone = (index: number, dimming: number) => {
+    const rgb = Array.from(colors.slice(index, index + 3)).map((n) => Math.round(n * dimming));
+    return `rgb(${rgb.join(',')})`;
+  };
+  doc.coverTone = `linear-gradient(180deg,${tone(0, 0.86)},${tone(4, 0.46)})`;
+}
+
+function applyProbe(doc: PapyrusDocument, chosen: Probe) {
+  doc.coverImage = chosen.src;
+  doc.coverAspect = chosen.img.naturalWidth / chosen.img.naturalHeight;
+  if (chosen.local) {
+    try {
+      storeFrame(doc, chosen.img);
+    } catch {
+      // Decoding succeeded. The original can still be displayed.
+    }
+  }
+}
+
+function resetCover(doc: PapyrusDocument) {
+  doc.hasOriginalCover = false;
+  delete doc.coverImage;
+  delete doc.coverTone;
+  delete doc.coverAspect;
+  delete doc.coverEdges;
+}
+
+/** Pick, verify and store a cover. Articles keep a short list of alternatives until a local copy exists. */
 export async function prepareCover(doc: PapyrusDocument, workerUrl?: string) {
   if (doc.kind !== 'article') {
-    if (doc.hasOriginalCover && doc.coverImage) {
-      await prepareImage(doc, doc.coverImage, workerUrl, Date.now() + 8000);
+    // Already verified and re-encoded: keep the stored copy as it is.
+    if (!doc.hasOriginalCover || !doc.coverImage || doc.coverAspect) return;
+    const { best, release } = await pickBest([doc.coverImage], workerUrl, Date.now() + 8000);
+    try {
+      if (best) applyProbe(doc, best);
+      else resetCover(doc);
+    } finally {
+      release();
     }
     return;
   }
@@ -163,98 +368,28 @@ export async function prepareCover(doc: PapyrusDocument, workerUrl?: string) {
   ];
   const urls = choices.map(sanitizeCoverUrl).filter((url): url is string => !!url);
   doc.coverCandidates = [...new Set(urls)].slice(0, 12);
-  doc.hasOriginalCover = false;
-  delete doc.coverImage;
-  doc.coverTone = undefined;
-  const deadline = Date.now() + 14000;
-  for (const [index, src] of doc.coverCandidates.entries()) {
-    if (Date.now() >= deadline) break;
-    const last = index === doc.coverCandidates.length - 1;
-    // A slow host must leave time for the next candidate.
-    const until = last ? deadline : Math.min(deadline, Date.now() + 7000);
-    if (await prepareImage(doc, src, workerUrl, until)) {
-      doc.hasOriginalCover = true;
-      return;
-    }
+  resetCover(doc);
+  const { best, release } = await pickBest(doc.coverCandidates, workerUrl, Date.now() + 15000);
+  try {
+    if (!best) return;
+    applyProbe(doc, best);
+    doc.hasOriginalCover = true;
+    if (doc.coverImage?.startsWith('data:')) delete doc.coverCandidates;
+  } finally {
+    release();
   }
 }
 
-async function prepareImage(doc: PapyrusDocument, src: string, workerUrl: string | undefined, deadline: number) {
-  const remote = /^https?:\/\//i.test(src);
-  const remaining = () => Math.min(8000, deadline - Date.now());
-  let fetchedDirectly = false;
-  // Decode every response, including the proxy's. A successful HTTP response can
-  // still contain an error page, a tracking pixel, or a corrupt image.
-  for (const url of [src, workerImageProxyUrl(src, workerUrl)]) {
-    if (!url || remaining() <= 0) continue;
-    let objectUrl: string | undefined;
-    try {
-      if (remote) {
-        const blob = await fetchImageBlob(url, remaining());
-        if (!blob || remaining() <= 0) continue;
-        if (url === src) fetchedDirectly = true;
-        objectUrl = URL.createObjectURL(blob);
-      }
-      const img = await decodeImage(objectUrl || url, remaining());
-      if (!usableImage(img, remote) || isEmptyFrame(img)) continue;
-      // Keep the verified source if canvas encoding fails (e.g. low memory on iOS).
-      doc.coverImage = src;
-      try {
-        storeFrame(doc, img);
-      } catch {
-        // Decoding succeeded. The original can still be displayed.
-      }
-      if (doc.coverImage.startsWith('data:')) delete doc.coverCandidates;
-      return true;
-    } catch {
-      // Try the proxy or the next source.
-    } finally {
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    }
+/** Size and edge colours for covers saved before they were recorded. Works offline for local copies. */
+export async function measureCover(src: string): Promise<Pick<PapyrusDocument, 'coverAspect' | 'coverEdges'> | null> {
+  try {
+    const img = await decodeImage(src, 6000);
+    if (!img.naturalWidth || !img.naturalHeight) return null;
+    return {
+      coverAspect: img.naturalWidth / img.naturalHeight,
+      coverEdges: src.startsWith('data:') ? edgeColours(img) : undefined
+    };
+  } catch {
+    return null;
   }
-  if (!remote || fetchedDirectly) return false;
-  // Some publishers permit <img> display but not CORS/canvas copies.
-  for (const candidate of coverImageCandidates(src)) {
-    if (remaining() <= 0) break;
-    try {
-      const img = await decodeImage(src, remaining(), candidate.referrerPolicy);
-      if (!usableImage(img, true)) continue;
-      doc.coverImage = src;
-      return true;
-    } catch {
-      // Try the next referrer policy or image.
-    }
-  }
-  return false;
-}
-
-function usableImage(img: HTMLImageElement, remote: boolean) {
-  return img.naturalWidth >= (remote ? 120 : 1) && img.naturalHeight >= (remote ? 80 : 1);
-}
-
-function storeFrame(doc: PapyrusDocument, img: HTMLImageElement) {
-  const w = img.naturalWidth;
-  const h = img.naturalHeight;
-  // Keep enough vertical detail for high-density portrait crops of wide artwork.
-  const limit = doc.kind === 'article' && w > h ? 1600 : 960;
-  const scale = Math.min(1, limit / Math.max(w, h));
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(w * scale));
-  canvas.height = Math.max(1, Math.round(h * scale));
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-  const frame = encodeCanvas(canvas);
-  if (!frame) return;
-  doc.coverImage = frame;
-
-  canvas.width = 1;
-  canvas.height = 2;
-  ctx.drawImage(img, 0, 0, 1, 2);
-  const colors = ctx.getImageData(0, 0, 1, 2).data;
-  const tone = (index: number, dimming: number) => {
-    const rgb = Array.from(colors.slice(index, index + 3)).map((n) => Math.round(n * dimming));
-    return `rgb(${rgb.join(',')})`;
-  };
-  doc.coverTone = `linear-gradient(180deg,${tone(0, 0.86)},${tone(4, 0.46)})`;
 }

@@ -45,11 +45,86 @@ function mimeFromExt(path: string): string {
   return 'image/jpeg';
 }
 
-async function zipImageToDataUrl(zip: JSZip, path: string): Promise<string | undefined> {
+async function zipImageToDataUrl(zip: JSZip, path: string, mediaType?: string): Promise<string | undefined> {
   const file = zip.file(path) || zip.file(unescapePath(path));
   if (!file) return undefined;
   const base64 = await file.async('base64');
-  return `data:${mimeFromExt(path)};base64,${base64}`;
+  const mime = mediaType?.startsWith('image/') ? mediaType : mimeFromExt(path);
+  return `data:${mime};base64,${base64}`;
+}
+
+type ManifestEntry = { href: string; mediaType: string; properties: string };
+
+const isImage = (entry?: ManifestEntry) =>
+  !!entry && (entry.mediaType.startsWith('image/') || /\.(?:jpe?g|png|gif|webp|svg)$/i.test(entry.href));
+const isPage = (entry?: ManifestEntry) =>
+  !!entry && (/x?html/i.test(entry.mediaType) || /\.x?html?$/i.test(entry.href));
+
+/** The first picture on an XHTML cover page, from <img> or an SVG <image>. */
+async function imageOnPage(zip: JSZip, path: string, parser: DOMParser): Promise<string | undefined> {
+  const xhtml = await zip.file(path)?.async('string');
+  if (!xhtml) return undefined;
+  const page = parser.parseFromString(xhtml, 'application/xhtml+xml');
+  const html = page.querySelector('parsererror') ? parser.parseFromString(xhtml, 'text/html') : page;
+  for (const el of html.querySelectorAll('img, image')) {
+    const src =
+      el.getAttribute('src') ||
+      el.getAttribute('href') ||
+      el.getAttributeNS('http://www.w3.org/1999/xlink', 'href') ||
+      el.getAttribute('xlink:href');
+    if (src) return zipImageToDataUrl(zip, resolvePath(getDirName(path), src));
+  }
+  return undefined;
+}
+
+async function findCover(
+  zip: JSZip,
+  opf: Document,
+  opfDir: string,
+  manifest: Map<string, ManifestEntry>,
+  parser: DOMParser
+): Promise<string | undefined> {
+  const fromEntry = async (entry?: ManifestEntry) => {
+    if (!entry) return undefined;
+    const path = resolvePath(opfDir, entry.href);
+    if (isImage(entry)) return zipImageToDataUrl(zip, path, entry.mediaType);
+    if (isPage(entry)) return imageOnPage(zip, path, parser);
+    return undefined;
+  };
+  const byHref = (href: string) => [...manifest.values()].find((e) => resolvePath(opfDir, e.href) === resolvePath(opfDir, href));
+  const entries = [...manifest.entries()];
+
+  // EPUB 3: <item properties="cover-image">
+  const tries: (() => Promise<string | undefined>)[] = [
+    () => fromEntry(entries.find(([, e]) => e.properties.split(/\s+/).includes('cover-image'))?.[1]),
+    // EPUB 2: <meta name="cover" content="id"> (some books put a path there instead)
+    async () => {
+      const content = opf.querySelector('metadata meta[name="cover"]')?.getAttribute('content')?.trim();
+      if (!content) return undefined;
+      return fromEntry(manifest.get(content) ?? byHref(content));
+    },
+    // <guide><reference type="cover"> and EPUB 3 landmarks
+    async () => {
+      const ref = [...opf.querySelectorAll('guide reference')].find((r) =>
+        /^(?:cover|title-page)$/i.test(r.getAttribute('type') || '')
+      );
+      const href = ref?.getAttribute('href');
+      return href ? fromEntry(byHref(href) ?? { href, mediaType: '', properties: '' }) : undefined;
+    },
+    // An image whose id or file name says cover
+    () => fromEntry(entries.find(([id, e]) => isImage(e) && /cover/i.test(id + ' ' + e.href))?.[1]),
+    // A page whose id or file name says cover
+    () => fromEntry(entries.find(([id, e]) => isPage(e) && /cover/i.test(id + ' ' + e.href))?.[1])
+  ];
+  for (const attempt of tries) {
+    try {
+      const found = await attempt();
+      if (found) return found;
+    } catch {
+      // A broken pointer should not stop the next way of finding the cover.
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -102,37 +177,9 @@ export async function parseEpubFile(file: File): Promise<PapyrusDocument> {
     }
   });
 
-  // 4. Cover extraction (EPUB3 properties="cover-image" OR EPUB2 <meta name="cover">)
-  let coverImage: string | undefined;
-  let coverHref: string | undefined;
-  for (const [, entry] of manifest) {
-    if (entry.properties.includes('cover-image')) {
-      coverHref = entry.href;
-      break;
-    }
-  }
-  if (!coverHref) {
-    const coverMeta = opfDoc.querySelector('metadata meta[name="cover"]');
-    const coverId = coverMeta?.getAttribute('content');
-    if (coverId && manifest.has(coverId)) {
-      coverHref = manifest.get(coverId)?.href;
-    }
-  }
-  if (!coverHref) {
-    // Fallback: look for an image manifest item whose href or id contains "cover"
-    for (const [id, entry] of manifest) {
-      if (
-        entry.mediaType.startsWith('image/') &&
-        (id.toLowerCase().includes('cover') || entry.href.toLowerCase().includes('cover'))
-      ) {
-        coverHref = entry.href;
-        break;
-      }
-    }
-  }
-  if (coverHref) {
-    coverImage = await zipImageToDataUrl(zip, resolvePath(opfDir, coverHref));
-  }
+  // 4. Cover extraction. Publishers point at the cover in several ways, and some of
+  // them name an XHTML cover page rather than the image itself.
+  const coverImage = await findCover(zip, opfDoc, opfDir, manifest, domParser);
 
   // Keep destinations, not just filenames. One XHTML can contain several
   // chapters, and publishers also split one chapter over many spine items.
@@ -197,6 +244,7 @@ export async function parseEpubFile(file: File): Promise<PapyrusDocument> {
   const all: TextParagraph[] = [];
   const docId = 'epub-' + Date.now() + '-' + Math.random().toString(36).slice(2, 9);
   const chapters: ChapterContent[] = [];
+  let fallbackCover: string | undefined;
 
   for (const id of spineRefs) {
     const entry = manifest.get(id);
@@ -223,9 +271,9 @@ export async function parseEpubFile(file: File): Promise<PapyrusDocument> {
         const imgPath = resolvePath(getDirName(path), src);
         const url = await zipImageToDataUrl(zip, imgPath);
         if (!url) continue;
-        if (!coverImage && (all.length === 0 || /cover/i.test(path))) coverImage = url;
+        if (!fallbackCover && (all.length === 0 || /cover/i.test(path))) fallbackCover = url;
         // A separate cover plate stays on the shelf and out of the chapter list.
-        if (url === coverImage && !body.textContent?.trim()) continue;
+        if ((url === (coverImage ?? fallbackCover) || /cover/i.test(path)) && !body.textContent?.trim()) continue;
         const alt = el.getAttribute('alt')?.trim();
         add(el, { text: alt || '', imageUrl: url, imageCaption: alt });
         continue;
@@ -294,8 +342,8 @@ export async function parseEpubFile(file: File): Promise<PapyrusDocument> {
     platform: 'epub',
     title: rawTitle,
     author: rawAuthor,
-    coverImage,
-    hasOriginalCover: Boolean(coverImage),
+    coverImage: coverImage ?? fallbackCover,
+    hasOriginalCover: Boolean(coverImage ?? fallbackCover),
     fileSize: formatFileSize(file.size),
     addedAt: Date.now(),
     lastOpenedAt: Date.now(),

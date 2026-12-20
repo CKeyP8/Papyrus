@@ -98,6 +98,32 @@ body,
 .reader-body.has-audio {
   padding-bottom: calc(max(env(safe-area-inset-bottom), 12px) + 122px);
 }
+/* Long scroll runs under the status bar and the home indicator, so with the bars hidden
+   the text fills the screen. Reading positions are measured from --read-top. */
+.reader-body {
+  --read-top: calc(max(env(safe-area-inset-top), 10px) + 6px);
+}
+.reader-body.is-scroll {
+  padding-top: 0;
+}
+.reader-body.is-scroll:not(.has-audio) {
+  padding-bottom: 0;
+}
+.reader-body.is-scroll .text-viewport {
+  scroll-padding-top: var(--read-top);
+}
+.reader-body.is-scroll .text-flow {
+  padding-top: var(--read-top);
+}
+.reader-body.is-scroll:not(.has-audio) .text-flow {
+  padding-bottom: calc(max(env(safe-area-inset-bottom), 12px) + 28px);
+}
+/* A thin fade keeps text that scrolls under the clock legible when the bars are hidden. */
+.reader-body.is-scroll.chrome-hidden::before {
+  opacity: 1;
+  height: var(--read-top);
+  background: linear-gradient(var(--page-bg) 55%, transparent);
+}
 .text-viewport {
   flex: 1 1 0%;
   min-width: 0;

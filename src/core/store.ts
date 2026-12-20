@@ -80,7 +80,9 @@ interface PapyrusState {
   deleteChat: (docId: string, chatId: string) => Promise<void>;
   updateCover: (
     docId: string,
-    cover: Pick<PapyrusDocument, 'coverImage' | 'coverTone' | 'hasOriginalCover' | 'coverCandidates'>
+    cover: Partial<
+      Pick<PapyrusDocument, 'coverImage' | 'coverTone' | 'hasOriginalCover' | 'coverCandidates' | 'coverAspect' | 'coverEdges'>
+    >
   ) => Promise<void>;
 
   upsertHighlight: (

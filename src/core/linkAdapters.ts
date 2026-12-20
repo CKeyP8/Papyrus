@@ -820,6 +820,7 @@ async function fetchWebArticle(normalizedUrl: string, idPrefix: string) {
       candidates.push(/^https?:\/\//i.test(label) ? label : image);
     }
   }
+  // The article's own pictures, in reading order, before the page's markup.
   for (const match of contentText.matchAll(/!\[([^\]]*)\]\(<?((?:[^\s()<>]|\([^()]*\))+)>?(?:\s+["'][^)]*["'])?\)/g)) {
     if (!/avatar|logo|icon|badge/i.test(match[1])) candidates.push(match[2]);
   }

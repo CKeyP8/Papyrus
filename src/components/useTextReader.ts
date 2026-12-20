@@ -347,9 +347,16 @@ export function useTextReader(
       );
     };
 
+    /** The viewport runs under the status bar. Reading starts below it, at the scroll padding. */
+    function readingBox() {
+      const rect = vp!.getBoundingClientRect();
+      const inset = parseFloat(getComputedStyle(vp!).scrollPaddingTop) || 0;
+      return { top: rect.top + inset };
+    }
+
     function read(): Spot {
       if (vp!.scrollTop <= 0.5) return { chapter: 0, position: chapterStart };
-      const box = vp!.getBoundingClientRect();
+      const box = readingBox();
       const blocks = readingBlocks(flow);
       const i = firstMatch(blocks.length, (n) => {
         const rects = blocks[n].getClientRects();
@@ -389,7 +396,7 @@ export function useTextReader(
       if (!el || (spot.chapter === 0 && spot.position.paragraph === -1 && !spot.position.inset)) setTop(0);
       else {
         const r = characterRect(el, Math.max(0, spot.position.offset));
-        const box = vp!.getBoundingClientRect();
+        const box = readingBox();
         if (r) setTop(vp!.scrollTop + r.top - box.top - (spot.position.inset ?? 0));
       }
       publish();

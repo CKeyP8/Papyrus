@@ -71,6 +71,14 @@ async function reader(t) {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.setDefaultTimeout(8000);
+  // Keep the public image proxy offline. Tests that mock fetch wrap this one.
+  await page.addInitScript(() => {
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = (input, options) =>
+      String(input).startsWith('https://wsrv.nl/')
+        ? Promise.resolve(new Response('', { status: 404 }))
+        : nativeFetch(input, options);
+  });
   await page.goto(server.resolvedUrls.local[0]);
   await page.evaluate(async () => {
     await navigator.serviceWorker.ready;
@@ -412,8 +420,10 @@ async function splitBook(v) {
   );
   z.file(
     'OPS/package.opf',
-    `<package xmlns="http://www.idpf.org/2007/opf" version="${v}.0"><metadata><title>Walking home</title><creator>Arlo Reed</creator><meta name="cover" content="c"/></metadata><manifest>
+    // EPUB 2 books often name an XHTML cover page instead of the image itself.
+    `<package xmlns="http://www.idpf.org/2007/opf" version="${v}.0"><metadata><title>Walking home</title><creator>Arlo Reed</creator><meta name="cover" content="${v === 2 ? 'cp' : 'c'}"/></metadata><manifest>
  <item id="c" href="wide.svg" media-type="image/svg+xml"/>
+ <item id="cp" href="Text/cover.xhtml" media-type="application/xhtml+xml"/>
  <item id="t" href="toc/index.${v === 3 ? 'xhtml' : 'ncx'}" ${v === 3 ? 'properties="nav" media-type="application/xhtml+xml"' : 'media-type="application/x-dtbncx+xml"'}/>
  <item id="a" href="one%20file.xhtml"/><item id="b" href="second.xhtml"/><item id="d" href="end.xhtml"/>
  </manifest><spine toc="t"><itemref idref="a"/><itemref idref="b"/><itemref idref="d"/></spine></package>`
@@ -421,6 +431,10 @@ async function splitBook(v) {
   z.file(
     'OPS/wide.svg',
     '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="450"><rect width="800" height="450" fill="#4178df"/><circle cx="400" cy="225" r="180" fill="gold"/></svg>'
+  );
+  z.file(
+    'OPS/Text/cover.xhtml',
+    '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:xlink="http://www.w3.org/1999/xlink"><body><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 450"><image width="800" height="450" xlink:href="../wide.svg"/></svg></body></html>'
   );
   const sections = [
     ['Rain', 'one%20file.xhtml#first'],
@@ -487,8 +501,10 @@ test('EPUB 2 and 3 contents follow internal anchors, skip page lists and join sp
     assert.equal(await view.locator('[data-chapter="1"] p').count(), 11);
     await contents();
     await page.locator('.anim-sheet').getByText('Light', { exact: true }).click();
+    // Long scroll runs under the status bar; reading starts at the scroll padding.
     const heading = await view.locator('section[data-chapter="1"] header').boundingBox();
-    assert.ok(Math.abs(heading.y - (await view.boundingBox()).y) < 2);
+    const readTop = await view.evaluate((el) => el.getBoundingClientRect().top + parseFloat(getComputedStyle(el).scrollPaddingTop));
+    assert.ok(Math.abs(heading.y - readTop) < 2);
     await click('Library');
     await page
       .locator('.book-cover img')
@@ -540,7 +556,7 @@ test('collections, favourites, changing an article format and organising a book 
   assert.ok((await position()).page > 1);
   await click('Library');
   // This article is on both Latest articles and All items.
-  const manual = page.locator('.shelf-item:has(.is-article:not(.is-wide))');
+  const manual = page.locator('.grid .shelf-item:has(.is-article)');
   assert.equal(await manual.locator('.original-caption').getByText(article).isVisible(), true);
   assert.equal(await manual.locator('.book-cover').getByText(article).count(), 0);
   assert.equal(await button('Find cover').count(), 0);
@@ -705,14 +721,27 @@ test('full-bleed portrait, wide original, offline cover, automatic repair and st
       assert.equal(await page.locator('.chrome-hidden').count(), n === 0 ? 1 : 0);
       assert.deepEqual(await geometry(), before);
       assert.deepEqual(await position(), at);
+      if (mode === 'scroll') {
+        // With the bars hidden, long scroll runs to every edge of the screen.
+        const box = await view.boundingBox();
+        const size = page.viewportSize();
+        assert.equal(Math.round(box.y), 0);
+        assert.equal(Math.round(box.height), size.height);
+        // Text still begins below the status bar rather than under the clock:
+        // scroll padding and the flow's top padding both leave that line clear.
+        const pads = await view.evaluate((el) => [
+          parseFloat(getComputedStyle(el).scrollPaddingTop),
+          parseFloat(getComputedStyle(el.firstElementChild).paddingTop)
+        ]);
+        assert.ok(pads[0] >= 12 && pads[0] === pads[1], pads.join(','));
+      }
     }
   }
   await click('Library');
-  const item = page.locator('.shelf-item:has(.is-article:not(.is-wide))');
-  const cover = item.locator('.book-cover img');
+  const cover = page.locator('.latest-item .book-cover img');
   await cover.waitFor();
-  assert.equal(await page.locator('.is-wide').count(), 1);
   assert.equal(await attempts(), 1);
+  // A 16:9 image is shown whole in a 2:3 jacket, over its own edge colours, with the title below.
   assert.ok(
     await cover.evaluate(
       async (el) => {
@@ -724,23 +753,25 @@ test('full-bleed portrait, wide original, offline cover, automatic repair and st
           Math.abs(el.naturalWidth / el.naturalHeight - 16 / 9) < 0.01 &&
           Math.abs(frame.width / frame.height - 2 / 3) < 0.01 &&
           ['top', 'left', 'width', 'height'].every((key) => Math.abs(box[key] - frame[key]) < 1) &&
-          getComputedStyle(el).objectFit === 'cover' &&
-          getComputedStyle(el).objectPosition === '50% 50%' &&
+          getComputedStyle(el).objectFit === 'contain' &&
+          getComputedStyle(el.parentElement).backgroundImage.includes('rgb(190, 134, 110)') &&
           !el.parentElement.textContent.includes('An article') &&
           caption.innerText.includes('An article') && caption.getBoundingClientRect().top >= frame.bottom;
       }
     )
   );
-  const wide = page.locator('.is-wide img');
-  assert.equal(await wide.getAttribute('src'), await cover.getAttribute('src'));
-  assert.ok(await wide.evaluate((el) => Math.abs(el.width / el.height - 16 / 9) < 0.03));
+  const grid = page.locator('.grid .shelf-item:has(.is-article) .book-cover');
+  assert.equal(await grid.locator('img').getAttribute('src'), await cover.getAttribute('src'));
+  assert.ok(await grid.evaluate((el) => Math.abs(el.clientWidth / el.clientHeight - 2 / 3) < 0.01));
+  assert.equal(await page.locator('.book-cover .font-display').count(), 0, 'no titles printed on covers');
   await page.context().setOffline(true);
   await page.reload();
   await cover.waitFor();
   assert.equal(await attempts(), 1);
   await inDb(page, 'clear cover');
   await page.reload();
-  await button('Find cover').waitFor();
+  const findCover = () => page.getByRole('button', { name: 'Find cover', exact: true });
+  await findCover().first().waitFor();
   assert.equal(await attempts(), 1);
   await page.context().setOffline(false);
   await cover.waitFor();
@@ -750,7 +781,7 @@ test('full-bleed portrait, wide original, offline cover, automatic repair and st
     await page.reload();
     await page.waitForFunction((n) => Number(sessionStorage.good) === n, index + 3);
     await page.waitForFunction(() => {
-      const el = document.querySelector('.shelf-item .book-cover:not(.is-wide) img');
+      const el = document.querySelector('.latest-item .book-cover img');
       return el?.naturalWidth === 640 && el.src.startsWith('data:image/');
     });
     assert.equal(await attempts(), index + 3, 'only one repair for the grid, wide and compact covers');
@@ -803,7 +834,8 @@ test('X article media, retry from stored URLs and recovery when only web metadat
   await page.goto(base + '?add=https://x.com/walker/status/12345');
   await view.waitFor();
   await click('Library');
-  await button('Find cover').waitFor();
+  const findCover = () => page.getByRole('button', { name: 'Find cover', exact: true });
+  await findCover().first().waitFor();
   await click('Add');
   await page.locator('input[type=url]').fill('https://example.test/news');
   await click('Adapt Into Readable Article');
@@ -811,10 +843,10 @@ test('X article media, retry from stored URLs and recovery when only web metadat
   await click('Library');
   await page.evaluate(() => { sessionStorage.found = 'yes'; });
   await page.reload();
-  const portraits = page.locator('.shelf-item .book-cover:not(.is-wide) img');
+  const portraits = page.locator('.grid .shelf-item .book-cover img');
   await portraits.nth(1).waitFor();
   assert.equal(await page.evaluate(() => sessionStorage.calls), '1', 'retry the saved URL without reimporting X');
-  assert.equal(await button('Find cover').count(), 0);
+  assert.equal(await findCover().count(), 0);
   await page.context().setOffline(true);
   await page.reload();
   await portraits.nth(1).waitFor();
@@ -836,6 +868,21 @@ test('Find cover retries through the worker and a failed refresh keeps the offli
   const { page, click, button, view, errors } = await reader(t);
   await click('Settings');
   await page.getByPlaceholder('https://papyrus-extractor.yourname.workers.dev').fill('https://worker.test');
+  // Settings save asynchronously. Importing before the write lands drops the worker
+  // and sends the test to the live network, which is slow and flaky in WebKit.
+  await page.waitForFunction(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const open = indexedDB.open('papyrus-reader-db');
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const row = await new Promise((resolve) => {
+      const request = db.transaction('meta').objectStore('meta').get('settings');
+      request.onsuccess = () => resolve(request.result);
+    });
+    db.close();
+    return row?.data?.workerUrl === 'https://worker.test';
+  });
   await page.addInitScript(() => {
     const nativeFetch = window.fetch.bind(window);
     window.fetch = async (input, options) => {
@@ -865,10 +912,11 @@ test('Find cover retries through the worker and a failed refresh keeps the offli
   await page.goto(page.url() + '?add=https://paper.test/story');
   await view.waitFor();
   await click('Library');
-  await button('Find cover').waitFor();
+  const findCover = () => page.getByRole('button', { name: 'Find cover', exact: true });
+  await findCover().first().waitFor();
   await page.evaluate(() => { sessionStorage.ready = 'yes'; });
-  await click('Find cover');
-  const cover = page.locator('.shelf-item .book-cover:not(.is-wide) img');
+  await findCover().first().click();
+  const cover = page.locator('.latest-item .book-cover img');
   const saved = await cover.getAttribute('src');
   assert.ok(saved.startsWith('data:image/'), 'accept an opaque black image and reject a transparent one');
   await page.evaluate(() => { sessionStorage.ready = 'no'; });
@@ -914,9 +962,42 @@ test('a rate-limited metadata service leaves Markdown images available for succe
     await click('Adapt Into Readable Article');
     await view.waitFor();
     await click('Library');
-    await page.locator('.shelf-item .book-cover:not(.is-wide) img').nth(number - 1).waitFor();
+    await page.locator('.latest-item .book-cover img').nth(number - 1).waitFor();
   }
   assert.equal(await page.evaluate(() => sessionStorage.lookups), '1');
+  assert.deepEqual(errors, []);
+});
+
+test('an online-only cover falls back to the public resizer instead of a pattern', async (t) => {
+  const { page, view, click, button, errors } = await reader(t);
+  await page.addInitScript(() => {
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      const url = String(input);
+      if (url.startsWith('https://r.jina.ai/'))
+        return Response.json({ data: { title: 'Blocked photo', content: 'Words on the page. '.repeat(40) } });
+      if (url.startsWith('https://api.microlink.io/'))
+        return Response.json({ data: { image: { url: 'https://paper.test/hotlink.jpg' } } });
+      if (url.startsWith('https://wsrv.nl/')) {
+        sessionStorage.proxy = 'yes';
+        return new Response(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#3d6b5a"/></svg>',
+          { headers: { 'Content-Type': 'image/svg+xml' } }
+        );
+      }
+      // The host blocks hotlinking, so only the resizer can read the photo.
+      if (url === 'https://paper.test/hotlink.jpg') return new Response('blocked', { status: 403 });
+      return nativeFetch(input, options);
+    };
+  });
+  await page.goto(page.url() + '?add=https://paper.test/blocked');
+  await view.waitFor();
+  await click('Library');
+  const cover = page.locator('.grid .shelf-item .book-cover img').first();
+  await cover.waitFor();
+  assert.equal(await page.evaluate(() => sessionStorage.proxy), 'yes');
+  assert.ok(await cover.getAttribute('src'));
+  assert.equal(await button('Find cover').count(), 0);
   assert.deepEqual(errors, []);
 });
 

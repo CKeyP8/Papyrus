@@ -52,7 +52,7 @@ export function ChatList({ documents, search, onOpen }: Props) {
       <article key={chat.id} className="paperNote talkRow">
         <button onClick={() => onOpen(doc, chat)}>
           <span className={doc.kind === 'article' ? 'chat-thumb' : 'chat-thumb book-thumb'}>
-            <SmartBookCover doc={doc} compact wide={doc.kind === 'article'} />
+            <SmartBookCover doc={doc} compact />
           </span>
           <span>
             <small className="trunc">{doc.title}</small>

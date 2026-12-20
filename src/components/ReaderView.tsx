@@ -859,7 +859,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
         />
       ) : (
         <div
-          className={`reader-body relative flex-1 min-h-0 mx-auto w-full max-w-2xl ${!chromeVisible ? 'chrome-hidden' : ''} ${audioOpen ? 'has-audio' : ''}`}
+          className={`reader-body relative flex-1 min-h-0 mx-auto w-full max-w-2xl ${paged ? 'is-paged-body' : 'is-scroll'} ${!chromeVisible ? 'chrome-hidden' : ''} ${audioOpen ? 'has-audio' : ''}`}
           style={{ paddingInline: padX, ['--page-bg' as string]: theme.bg }}
           onWheel={(e) => {
             if (!paged || e.ctrlKey || activeSheet) return;
@@ -968,13 +968,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                 const heroContain = Boolean(
                   heroCover.loaded && heroCover.loaded.width / heroCover.loaded.height < 1.15
                 );
-                const heroBlur = Boolean(heroContain && heroCover.loaded && !doc.coverTone);
+                const heroBlur = Boolean(heroContain && heroCover.loaded && !doc.coverEdges && !doc.coverTone);
                 return (
                 <div data-hero data-paragraph="-1" className="mb-5 font-ui">
                   {heroCover.active ? (
                     <div
                       className="w-full aspect-video rounded-2xl overflow-hidden mb-4 relative shadow-md break-inside-avoid"
-                      style={{ background: doc.coverTone || theme.surface }}
+                      style={{ background: doc.coverEdges || doc.coverTone || theme.surface }}
                     >
                       {heroBlur && (
                         <img

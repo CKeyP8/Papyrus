@@ -393,8 +393,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                           </div>
                           <div className="shelf-row-scroll">
                             {latestArticles.map((doc) => (
-                              <div key={doc.id} style={{ width: 232 }}>
-                                <ShelfItem doc={doc} wide />
+                              <div key={doc.id} className="latest-item">
+                                <ShelfItem doc={doc} />
                               </div>
                             ))}
                           </div>
