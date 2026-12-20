@@ -116,6 +116,8 @@ export interface PapyrusDocument {
   coverAspect?: number;
   /** Colours sampled from the cover's edges, used to fill the space around a fitted image. */
   coverEdges?: string;
+  /** The point of the cover worth keeping when a wide or tall image is cropped to 2:3, as percentages. */
+  coverFocus?: { x: number; y: number };
   /** Keep source URLs for retry until the article has an offline cover. */
   coverCandidates?: string[];
   /** True for a source image, false for the generated fallback. */

@@ -48,14 +48,14 @@ async function findAndSaveCover(id: string, repairing: boolean): Promise<CoverRe
     if (better) copy = next;
   }
 
-  const { coverImage, coverTone, coverCandidates, hasOriginalCover, coverAspect, coverEdges } = copy;
+  const { coverImage, coverTone, coverCandidates, hasOriginalCover, coverAspect, coverEdges, coverFocus } = copy;
   if (!coverImage || !hasOriginalCover) throw new Error('No usable cover');
   const latest = usePapyrusStore.getState().documents.find((item) => item.id === id);
   if (!latest) throw new Error('Article removed');
   if (latest.coverImage !== doc.coverImage) return 'kept';
   if (!repairing && existing?.startsWith('data:') && !coverImage.startsWith('data:')) return 'kept';
   // updateCover merges into the current document, preserving changes during the lookup.
-  await updateCover(id, { coverImage, coverTone, coverCandidates, hasOriginalCover, coverAspect, coverEdges });
+  await updateCover(id, { coverImage, coverTone, coverCandidates, hasOriginalCover, coverAspect, coverEdges, coverFocus });
   return coverImage.startsWith('data:') ? 'offline' : 'online';
 }
 

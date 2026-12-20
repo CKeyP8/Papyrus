@@ -81,7 +81,7 @@ interface PapyrusState {
   updateCover: (
     docId: string,
     cover: Partial<
-      Pick<PapyrusDocument, 'coverImage' | 'coverTone' | 'hasOriginalCover' | 'coverCandidates' | 'coverAspect' | 'coverEdges'>
+      Pick<PapyrusDocument, 'coverImage' | 'coverTone' | 'hasOriginalCover' | 'coverCandidates' | 'coverAspect' | 'coverEdges' | 'coverFocus'>
     >
   ) => Promise<void>;
 

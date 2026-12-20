@@ -516,7 +516,7 @@ test('EPUB 2 and 3 contents follow internal anchors, skip page lists and join sp
         fit: getComputedStyle(el.querySelector('img')).objectFit
       }))
     );
-    assert.ok(sizes.length > 1 && sizes.every((row) => row.count === 1 && row.fit === 'contain'));
+    assert.ok(sizes.length > 1 && sizes.every((row) => row.count === 1 && row.fit === 'cover'));
   }
   assert.deepEqual(errors, []);
 });
@@ -759,9 +759,13 @@ test('full-bleed portrait, wide original, offline cover, automatic repair and st
       }
     )
   );
+  // Grid always crops to 2:3; Latest articles stays 16:9. Neither prints title on photo.
   const grid = page.locator('.grid .shelf-item:has(.is-article) .book-cover');
-  assert.equal(await grid.locator('img').getAttribute('src'), await cover.getAttribute('src'));
+  const gridImage = grid.locator('img');
+  await gridImage.waitFor();
+  assert.equal(await gridImage.getAttribute('src'), await cover.getAttribute('src'));
   assert.ok(await grid.evaluate((el) => Math.abs(el.clientWidth / el.clientHeight - 2 / 3) < 0.01));
+  assert.equal(await gridImage.evaluate((el) => getComputedStyle(el).objectFit), 'cover');
   assert.equal(await page.locator('.book-cover .font-display').count(), 0, 'no titles printed on covers');
   await page.context().setOffline(true);
   await page.reload();

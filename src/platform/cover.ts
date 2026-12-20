@@ -313,6 +313,8 @@ function storeFrame(doc: PapyrusDocument, img: HTMLImageElement) {
   const frame = encodeCanvas(canvas);
   if (!frame) return;
   doc.coverImage = frame;
+  doc.coverAspect = w / h;
+  doc.coverFocus = findCoverFocus(img);
   doc.coverEdges = edgeColours(img);
 
   canvas.width = 1;
@@ -324,6 +326,63 @@ function storeFrame(doc: PapyrusDocument, img: HTMLImageElement) {
     return `rgb(${rgb.join(',')})`;
   };
   doc.coverTone = `linear-gradient(180deg,${tone(0, 0.86)},${tone(4, 0.46)})`;
+}
+
+/**
+ * Find the busiest region, so the 2:3 crop keeps a headline, a face or a diagram.
+ * The scan window is exactly the part a 2:3 card can show, so a wide photo may
+ * move its crop off-center to keep the subject.
+ */
+function findCoverFocus(img: HTMLImageElement): NonNullable<PapyrusDocument['coverFocus']> {
+  const w = img.naturalWidth;
+  const h = img.naturalHeight;
+  if (!w || !h) return { x: 50, y: 50 };
+  const targetRatio = 2 / 3;
+  const cols = 24;
+  const rows = 24;
+  const sample = document.createElement('canvas');
+  sample.width = cols;
+  sample.height = rows;
+  const ctx = sample.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return { x: 50, y: 50 };
+  try {
+    ctx.drawImage(img, 0, 0, w, h, 0, 0, cols, rows);
+    const { data } = ctx.getImageData(0, 0, cols, rows);
+    const lum = (x: number, y: number) => {
+      const i = (y * cols + x) * 4;
+      return 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+    };
+    const energy = new Float32Array(cols * rows);
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < cols; x++) {
+        let e = 0;
+        if (x + 1 < cols) e += Math.abs(lum(x, y) - lum(x + 1, y));
+        if (y + 1 < rows) e += Math.abs(lum(x, y) - lum(x, y + 1));
+        energy[y * cols + x] = e;
+      }
+    }
+    const ratio = w / h;
+    // Fraction of the image each axis can show inside a 2:3 frame.
+    const windowW = ratio > targetRatio ? Math.max(1, Math.round((targetRatio / ratio) * cols)) : cols;
+    const windowH = ratio < targetRatio ? Math.max(1, Math.round((ratio / targetRatio) * rows)) : rows;
+    let best = { x: Math.floor((cols - windowW) / 2), y: Math.floor((rows - windowH) / 2), score: -Infinity };
+    for (let y = 0; y <= rows - windowH; y++) {
+      for (let x = 0; x <= cols - windowW; x++) {
+        let score = 0;
+        for (let yy = y; yy < y + windowH; yy++)
+          for (let xx = x; xx < x + windowW; xx++) score += energy[yy * cols + xx];
+        // Only a nudge toward the middle; the subject wins over symmetry.
+        score -= Math.hypot(x + windowW / 2 - cols / 2, y + windowH / 2 - rows / 2) * 0.4;
+        if (score > best.score) best = { x, y, score };
+      }
+    }
+    return {
+      x: Math.round(((best.x + windowW / 2) / cols) * 100),
+      y: Math.round(((best.y + windowH / 2) / rows) * 100)
+    };
+  } catch {
+    return { x: 50, y: 50 };
+  }
 }
 
 function applyProbe(doc: PapyrusDocument, chosen: Probe) {
@@ -344,6 +403,7 @@ function resetCover(doc: PapyrusDocument) {
   delete doc.coverTone;
   delete doc.coverAspect;
   delete doc.coverEdges;
+  delete doc.coverFocus;
 }
 
 /** Pick, verify and store a cover. Articles keep a short list of alternatives until a local copy exists. */
@@ -380,14 +440,21 @@ export async function prepareCover(doc: PapyrusDocument, workerUrl?: string) {
   }
 }
 
-/** Size and edge colours for covers saved before they were recorded. Works offline for local copies. */
-export async function measureCover(src: string): Promise<Pick<PapyrusDocument, 'coverAspect' | 'coverEdges'> | null> {
+/**
+ * Size, focus point and edge colours for covers saved before they were recorded.
+ * Focus needs pixels, so it is only computed for the app's own stored copies.
+ */
+export async function measureCover(
+  src: string
+): Promise<Pick<PapyrusDocument, 'coverAspect' | 'coverEdges' | 'coverFocus'> | null> {
   try {
     const img = await decodeImage(src, 6000);
     if (!img.naturalWidth || !img.naturalHeight) return null;
+    const local = src.startsWith('data:') || src.startsWith('blob:');
     return {
       coverAspect: img.naturalWidth / img.naturalHeight,
-      coverEdges: src.startsWith('data:') ? edgeColours(img) : undefined
+      coverEdges: local ? edgeColours(img) : undefined,
+      coverFocus: local ? findCoverFocus(img) : undefined
     };
   } catch {
     return null;
