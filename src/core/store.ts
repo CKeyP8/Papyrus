@@ -1,5 +1,5 @@
 import { restoreShelves, useShelves } from './shelves';
-import { prepareCover } from '../platform/cover';
+import { coverFields, prepareCover } from '../platform/cover';
 import { create } from 'zustand';
 import { storageAdapter } from '../platform/storage';
 import { AI_PROVIDER_PRESETS } from './aiClient';
@@ -239,7 +239,24 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
   setLibraryFilter: (libraryFilter) => set({ libraryFilter }),
 
   addDocument: async (doc, binaryBlob) => {
-    await prepareCover(doc, get().settings.workerUrl);
+    const { workerUrl } = get().settings;
+    let pendingCover: Promise<PapyrusDocument | undefined> | undefined;
+    if (doc.kind === 'article') {
+      // Open the article while slow covers finish. Keep the original URLs
+      // for a later repair if iOS suspends this background task.
+      const copy = { ...doc };
+      const work = prepareCover(copy, workerUrl).then(() => copy).catch(() => undefined);
+      const ready = await Promise.race([work, new Promise<undefined>((resolve) => setTimeout(resolve, 1200))]);
+      if (ready) doc = ready;
+      else {
+        const candidates = new Set(doc.coverCandidates);
+        if (doc.coverImage) candidates.add(doc.coverImage);
+        doc = { ...doc, hasOriginalCover: false, coverImage: undefined, coverCandidates: [...candidates] };
+        pendingCover = work;
+      }
+    } else {
+      await prepareCover(doc, workerUrl);
+    }
     if (binaryBlob) {
       await storageAdapter.saveBinaryBlob(doc.id, binaryBlob.buffer, binaryBlob.mimeType);
     }
@@ -247,6 +264,14 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
     set((s) => ({
       documents: [doc, ...s.documents.filter((d) => d.id !== doc.id)]
     }));
+    if (pendingCover) {
+      void pendingCover.then(async (copy) => {
+        const current = get().documents.find((item) => item.id === doc.id);
+        if (copy?.hasOriginalCover && current && !current.hasOriginalCover) {
+          await get().updateCover(doc.id, coverFields(copy));
+        }
+      }).catch(() => { /* The saved URLs can be retried on reconnect. */ });
+    }
   },
 
   deleteDocument: async (id) => {

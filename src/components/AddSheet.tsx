@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { FileText, Link2, Loader2, Type, Upload, X } from 'lucide-react';
-import { createManualArticle, detectPlatform, importArticleFromUrl } from '../core/linkAdapters';
+import { createManualArticle, detectPlatform, importArticleFromUrl, linkImportMessage, normalizeArticleUrl } from '../core/linkAdapters';
 import { usePapyrusStore } from '../core/store';
 import type { ThemePalette } from '../core/themes';
 import { parseEpubFile } from '../platform/epubParser';
@@ -10,22 +10,24 @@ import { PLATFORM_META, PlatformGlyph } from './PlatformLogo';
 interface AddSheetProps {
   theme: ThemePalette;
   initialUrl?: string;
+  initialError?: string;
   onClose: () => void;
 }
 
-export const AddSheet: React.FC<AddSheetProps> = ({ theme, initialUrl = '', onClose }) => {
+export const AddSheet: React.FC<AddSheetProps> = ({ theme, initialUrl = '', initialError = '', onClose }) => {
   const [tab, setTab] = useState<'link' | 'files' | 'paste'>('link');
   const [url, setUrl] = useState(initialUrl);
   const [manualTitle, setManualTitle] = useState('');
   const [manualText, setManualText] = useState('');
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
-  const [errorMsg, setErrorMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState(initialError);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const { settings, addDocument, openDocument, showToast } = usePapyrusStore();
 
-  const detected = url.trim().length > 6 ? detectPlatform(url.trim().startsWith('http') ? url.trim() : `https://${url.trim()}`) : null;
+  const link = normalizeArticleUrl(url);
+  const detected = link ? detectPlatform(link) : null;
 
   const handleSaveLink = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -40,7 +42,7 @@ export const AddSheet: React.FC<AddSheetProps> = ({ theme, initialUrl = '', onCl
       onClose();
       openDocument(doc.id);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to extract content from this link.');
+      setErrorMsg(linkImportMessage(err));
     } finally {
       setBusy(false);
       setStatusMsg('');
@@ -159,7 +161,7 @@ export const AddSheet: React.FC<AddSheetProps> = ({ theme, initialUrl = '', onCl
 
         <div className="overflow-y-auto no-scrollbar pb-2">
           {tab === 'link' && (
-            <form onSubmit={handleSaveLink} className="space-y-3">
+            <form noValidate onSubmit={handleSaveLink} className="space-y-3">
               <div
                 className="rounded-2xl p-3 flex items-center gap-2.5"
                 style={{ background: cardBg, border: `1px solid ${theme.border}` }}
@@ -176,7 +178,8 @@ export const AddSheet: React.FC<AddSheetProps> = ({ theme, initialUrl = '', onCl
                   type="url"
                   required
                   value={url}
-                  onChange={(e) => setUrl(e.target.value)}
+                  disabled={busy}
+                  onChange={(e) => { setUrl(e.target.value); setErrorMsg(''); }}
                   placeholder="Paste X, Reddit, Medium, HN, or blog URL…"
                   className="flex-1 bg-transparent outline-none text-sm"
                   style={{ color: theme.text }}
@@ -199,7 +202,7 @@ export const AddSheet: React.FC<AddSheetProps> = ({ theme, initialUrl = '', onCl
                 style={{ background: cardBg, color: theme.muted, border: `1px solid ${theme.border}` }}
               >
                 <div>
-                  <strong style={{ color: theme.text }}>X Threads Tip:</strong> For multi-tweet threads (1/15…15/15), paste or share the <strong style={{ color: theme.text }}>last tweet</strong> — Papyrus walks upward and unrolls the full thread automatically for $0.
+                  For an X article, share the <strong style={{ color: theme.text }}>post that published it</strong>. For a thread, share the last post to include earlier replies from the same author.
                 </div>
                 <div>
                   Papyrus saves the article’s cover for offline reading when the site allows it. If the image is missing, Papyrus checks again when you reopen the app online.
@@ -275,7 +278,7 @@ export const AddSheet: React.FC<AddSheetProps> = ({ theme, initialUrl = '', onCl
           )}
 
           {errorMsg && (
-            <div className="mt-3 rounded-xl p-3 text-xs bg-red-500/15 text-red-500 border border-red-500/25">
+            <div role="alert" className="mt-3 rounded-xl p-3 text-xs bg-red-500/15 text-red-500 border border-red-500/25">
               {errorMsg}
             </div>
           )}

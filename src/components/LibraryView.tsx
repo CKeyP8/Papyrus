@@ -894,7 +894,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
 
                 <div>
                   <label className="block text-[11px] font-medium mb-1" style={{ color: muted }}>
-                    Optional Cloudflare Worker URL ($0 free tier — makes Reddit &amp; Medium 100% CORS-free)
+                    Optional Cloudflare Worker URL for sites that block direct imports
                   </label>
                   <input
                     type="url"

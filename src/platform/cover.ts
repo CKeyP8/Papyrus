@@ -227,7 +227,7 @@ async function probe(
   deadline: number,
   lead?: string
 ): Promise<Probe | null> {
-  const remaining = () => Math.min(6000, deadline - Date.now());
+  const remaining = () => Math.min(src === lead ? 8000 : 6000, deadline - Date.now());
   const remote = /^https?:\/\//i.test(src);
   if (!remote) {
     try {
@@ -262,10 +262,10 @@ async function probe(
   // The host answered with something that is not an image.
   if (fetchedDirectly) return null;
   // Some publishers permit <img> display but not CORS/canvas copies.
-  for (const candidate of coverImageCandidates(src)) {
+  for (const referrer of ['no-referrer', 'strict-origin-when-cross-origin'] as const) {
     if (remaining() <= 0) break;
     try {
-      const img = await decodeImage(src, remaining(), candidate.referrerPolicy);
+      const img = await decodeImage(src, remaining(), referrer);
       if (usableImage(img, true)) {
         const isLead = Boolean(lead && src === lead);
         return { src, img, local: false, lead: isLead, score: scoreImage(img, src, index, false, lead) };
@@ -281,9 +281,16 @@ async function probe(
 async function pickBest(sources: string[], workerUrl: string | undefined, deadline: number, lead?: string) {
   const found: Probe[] = [];
   let best: Probe | null = null;
-  // Even a large share banner is not proof that the best picture was found: look past it
-  // for the article's own lead photo. Only a real lead picture ends the search early.
-  for (let i = 0; i < sources.length && Date.now() < deadline; i += 3) {
+  // Prefer a verified lead over a higher-resolution illustration. Don't block
+  // on (or download) unrelated images when this one can already be saved.
+  let start = 0;
+  if (lead && sources[0] === lead && !LOGO_HINT.test(lead)) {
+    start = 1;
+    const leadDeadline = sources.length > 1 ? Math.min(deadline, Date.now() + 11000) : deadline;
+    best = await probe(lead, 0, workerUrl, leadDeadline, lead);
+    if (best) found.push(best);
+  }
+  for (let i = start; !(best?.local && best.lead) && i < sources.length && Date.now() < deadline; i += 3) {
     const batch = await Promise.all(
       sources.slice(i, i + 3).map((src, j) => probe(src, i + j, workerUrl, deadline, lead))
     );
@@ -292,7 +299,6 @@ async function pickBest(sources: string[], workerUrl: string | undefined, deadli
       found.push(p);
       if (!best || p.score > best.score) best = p;
     }
-    if (best?.lead) break;
   }
   return {
     best,
@@ -435,6 +441,11 @@ function resetCover(doc: PapyrusDocument) {
   delete doc.coverAspect;
   delete doc.coverEdges;
   delete doc.coverFocus;
+}
+
+export function coverFields(doc: PapyrusDocument) {
+  const { coverImage, coverTone, coverCandidates, coverLead, hasOriginalCover, coverAspect, coverEdges, coverFocus } = doc;
+  return { coverImage, coverTone, coverCandidates, coverLead, hasOriginalCover, coverAspect, coverEdges, coverFocus };
 }
 
 /** Pick, verify and store a cover. Articles keep a short list of alternatives until a local copy exists. */

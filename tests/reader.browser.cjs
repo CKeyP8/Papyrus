@@ -795,6 +795,282 @@ test('full-bleed portrait, wide original, offline cover, automatic repair and st
   assert.deepEqual(errors, []);
 });
 
+async function savedArticles(page) {
+  return page.evaluate(async () => {
+    const db = await new Promise((resolve) => {
+      const req = indexedDB.open('papyrus-reader-db');
+      req.onsuccess = () => resolve(req.result);
+    });
+    const docs = await new Promise((resolve) => {
+      const req = db.transaction('documents').objectStore('documents').getAll();
+      req.onsuccess = () => resolve(req.result);
+    });
+    db.close();
+    return docs.map((doc) => ({ title: doc.title, paragraphs: doc.chapters[0].paragraphs,
+      lead: doc.coverLead, offline: !!doc.coverImage?.startsWith('data:image/'), aspect: doc.coverAspect }));
+  });
+}
+
+test('X article share URL preserves keyed media in order and saves only the declared cover', async (t) => {
+  const { page, click, view, errors } = await reader(t);
+  await page.evaluate(() => {
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      const url = String(input);
+      if (url === 'https://api.fxtwitter.com/i/status/9876543210987654321') {
+        return Response.json({ tweet: { id: '9876543210987654321', text: '', article: {
+          title: 'Field notes',
+          cover_media: { media_info: { original_img_url: 'https://media.test/cover.jpg' } },
+          media_entities: [
+            { media_id: '333', media_info: { original_img_url: 'https://media.test/third.jpg' } },
+            { media_id: '222', media_info: { original_img_url: 'https://media.test/second.jpg' } }
+          ],
+          content: {
+            blocks: [
+              { text: 'At the beginning.' },
+              { type: 'atomic', text: ' ', entityRanges: [{ key: 0 }] },
+              { type: 'atomic', text: ' ', entityRanges: [{ key: 4 }] },
+              { text: 'A turning point.' },
+              { type: 'atomic', text: ' ', entityRanges: [{ key: 9 }] },
+              { text: 'At the end.' }
+            ],
+            entityMap: [
+              { key: '9', value: { type: 'MEDIA', data: { mediaItems: [{ mediaId: '333' }] } } },
+              { key: '4', value: { type: 'MEDIA', data: { mediaItems: [{ mediaId: '222' }] } } },
+              { key: '0', value: { type: 'DIVIDER', data: {} } }
+            ]
+          }
+        } } });
+      }
+      if (url.startsWith('https://media.test/')) {
+        sessionStorage.probes = (sessionStorage.probes || '') + url;
+        return new Response('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="240"><rect width="600" height="240" fill="green"/></svg>', { headers: { 'Content-Type': 'image/svg+xml' } });
+      }
+      if (url.startsWith('https:')) throw new TypeError('unexpected service');
+      return nativeFetch(input, options);
+    };
+  });
+  await click('Add');
+  await page.locator('input[type=url]').fill('x.com/i/web/status/9876543210987654321?s=12');
+  await click('Adapt Into Readable Article');
+  await view.waitFor();
+  const [doc] = await savedArticles(page);
+  assert.equal(doc.title, 'Field notes');
+  assert.deepEqual(doc.paragraphs.map((p) => p.imageUrl || p.text), [
+    'At the beginning.', 'https://media.test/second.jpg', 'A turning point.', 'https://media.test/third.jpg', 'At the end.'
+  ]);
+  assert.ok(doc.offline && doc.aspect === 2.5);
+  assert.equal(await page.evaluate(() => sessionStorage.probes), 'https://media.test/cover.jpg');
+  assert.deepEqual(errors, []);
+});
+
+test('X fallback recovers a photo post and never saves previews or login pages', async (t) => {
+  const { page, click, view, errors } = await reader(t);
+  await page.addInitScript(() => {
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      const url = String(input);
+      if (url.startsWith('https://api.fxtwitter.com/')) return new Response('Gateway failed', { status: 503 });
+      if (url.startsWith('https://api.vxtwitter.com/')) return Response.json({
+        tweetID: '55', user_screen_name: 'autumn', text: 'The changing seasons',
+        media_extended: [{ type: 'image', url: 'https://media.test/leaves.jpg' }]
+      });
+      if (url.startsWith('https://api.microlink.io/')) return Response.json({ data: {
+        title: 'X', article: '<p>JavaScript is not available.</p>', image: { url: 'https://abs.twimg.com/default-og.jpg' }
+      } });
+      if (url.startsWith('https://r.jina.ai/')) return Response.json({ data: {
+        title: 'X - The Everything App', content: 'See what’s happening\n\nContinue with Google\n\nLog in'
+      } });
+      if (url === 'https://media.test/leaves.jpg') return new Response(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="660" height="330"><rect width="660" height="330" fill="red"/></svg>',
+        { headers: { 'Content-Type': 'image/svg+xml' } });
+      return nativeFetch(input, options);
+    };
+  });
+  const shared = 'https://x.com/i/article/1111';
+  await page.goto(page.url() + '?add=' + encodeURIComponent(shared));
+  const alert = page.getByRole('alert');
+  await alert.waitFor();
+  assert.match(await alert.innerText(), /public X post/);
+  assert.equal(await page.locator('input[type=url]').inputValue(), shared);
+  assert.deepEqual(await savedArticles(page), []);
+  await page.locator('input[type=url]').fill('javascript:alert(1)');
+  await click('Adapt Into Readable Article');
+  assert.match(await alert.innerText(), /valid web link/);
+  await page.locator('input[type=url]').fill('https://mobile.twitter.com/autumn/status/55/photo/1');
+  await click('Adapt Into Readable Article');
+  await view.waitFor();
+  const [doc] = await savedArticles(page);
+  assert.equal(doc.paragraphs[0].text, 'The changing seasons');
+  assert.equal(doc.paragraphs[1].imageUrl, 'https://media.test/leaves.jpg');
+  assert.ok(doc.offline);
+  assert.deepEqual(errors, []);
+});
+
+test('an X preview alone is rejected and the full-body retry accepts a complete article', async (t) => {
+  const { page, click, view, errors } = await reader(t);
+  await page.evaluate(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      const url = String(input);
+      if (url.startsWith('https://api.fxtwitter.com/2/status/')) {
+        if (!sessionStorage.retry) return Response.json({ status: { text: '' } });
+        return Response.json({ status: { id: '789', article: {
+          title: 'A longer story', content: { blocks: [{ text: 'The complete article arrived.' }] }
+        } } });
+      }
+      if (url.startsWith('https://api.fxtwitter.com/')) throw new TypeError('Failed to fetch');
+      if (url.startsWith('https://api.vxtwitter.com/')) return Response.json({
+        tweetID: '789', text: 'http://x.com/i/article/321', article: { title: 'A longer story', preview_text: 'A preview…' }
+      });
+      if (url.startsWith('https:')) return new Response('Proxy error', { status: 502 });
+      return original(input, options);
+    };
+  });
+  await click('Add');
+  await page.locator('input[type=url]').fill('https://x.com/writer/status/789');
+  await click('Adapt Into Readable Article');
+  const alert = page.getByRole('alert');
+  await alert.waitFor();
+  assert.match(await alert.innerText(), /Paste Text/);
+  assert.doesNotMatch(await alert.innerText(), /TypeError|Failed to fetch|Proxy error|502/);
+  assert.deepEqual(await savedArticles(page), []);
+  await page.evaluate(() => { sessionStorage.retry = 'yes'; });
+  await click('Adapt Into Readable Article');
+  await view.waitFor();
+  const [doc] = await savedArticles(page);
+  assert.equal(doc.paragraphs[0].text, 'The complete article arrived.');
+  assert.deepEqual(errors, []);
+});
+
+test('Reddit and Hacker News links still get readable articles when individual services fail', async (t) => {
+  const { page, view, click, errors } = await reader(t);
+  await page.evaluate(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      const url = String(input);
+      if (url.startsWith('https://www.reddit.com/') && url.includes('.json?')) throw new TypeError('Network request failed');
+      if (url.startsWith('https://hn.algolia.com/')) return Response.json({ title: 'Essay', url: 'https://paper.test/essay' });
+      if (url.startsWith('https://r.jina.ai/')) return Response.json({ data: {
+        title: 'A story', content: url.endsWith('/essay') ? 'Essay text.' : 'A forum discussion about travel.',
+        metadata: { 'og:image': '/travel.jpg' }
+      } });
+      if (url.startsWith('https://api.microlink.io/')) return new Response('', { status: 429 });
+      if (url.endsWith('/travel.jpg')) return new Response(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="450"><rect width="900" height="450" fill="red"/></svg>',
+        { headers: { 'Content-Type': 'image/svg+xml' } });
+      return original(input, options);
+    };
+  });
+  for (const link of ['https://www.reddit.com/r/test/comments/123/story/', 'https://news.ycombinator.com/item?id=99']) {
+    await click('Add');
+    await page.locator('input[type=url]').fill(link);
+    await click('Adapt Into Readable Article');
+    await view.waitFor();
+    await click('Library');
+  }
+  const docs = await savedArticles(page);
+  assert.deepEqual(docs.map((doc) => doc.paragraphs[0].text).sort(), ['A forum discussion about travel.', 'Essay text.']);
+  assert.ok(docs.every((doc) => doc.offline));
+  assert.deepEqual(errors, []);
+});
+
+test('X thread follows only same-author ancestors, stopping at a cycle', async (t) => {
+  const { page, click, view, errors } = await reader(t);
+  await page.evaluate(() => {
+    const makePost = (id, parent, text) => ({
+      id, text, replying_to_status: parent, replying_to: 'author', author: { screen_name: 'Author' }
+    });
+    const head = makePost('3', '2', 'Last post');
+    window.fetch = async (input) => {
+      sessionStorage.calls = String(Number(sessionStorage.calls || 0) + 1);
+      return String(input).includes('/2/thread/') ? Response.json({ status: head, thread: [
+        makePost('1', '2', 'First post'), makePost('2', '1', 'Second post'), head, makePost('4', '3', 'Later reply')
+      ] }) : Response.json({ tweet: head });
+    };
+  });
+  await click('Add');
+  await page.locator('input[type=url]').fill('https://x.com/Author/status/3');
+  await click('Adapt Into Readable Article');
+  await view.waitFor();
+  const [doc] = await savedArticles(page);
+  assert.deepEqual(doc.paragraphs.map((p) => p.text), ['First post', 'Second post', 'Last post']);
+  assert.equal(await page.evaluate(() => sessionStorage.calls), '2');
+  assert.deepEqual(errors, []);
+});
+
+test('web fallback rejects a challenge and resolves lazy picture sources after a redirect', async (t) => {
+  const { page, click, view, errors } = await reader(t);
+  await page.evaluate(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      const url = String(input);
+      if (url.startsWith('https://r.jina.ai/')) return Response.json({ data: {
+        title: 'Just a moment...', content: 'Verify you are human before continuing.'
+      } });
+      if (url.startsWith('https://api.microlink.io/')) return Response.json({
+        statusCode: 403, data: { title: 'Unavailable', article: '<p>Request forbidden</p>' }
+      });
+      if (url === 'https://paper.test/go') {
+        const res = new Response('<article><h1>Coastal route</h1><p>' + 'A trip along the bay. '.repeat(22) +
+          '</p><picture><source data-srcset="bay.jpg 320w, bay-full.jpg 1280w">' +
+          '<img src="data:image/gif;base64,AA==" alt="The bay"></picture></article>',
+          { headers: { 'Content-Type': 'text/html' } });
+        Object.defineProperty(res, 'url', { value: 'https://news.test/travel/story' });
+        return res;
+      }
+      if (url === 'https://news.test/travel/bay-full.jpg') return new Response(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="600"><rect width="900" height="600" fill="blue"/></svg>',
+        { headers: { 'Content-Type': 'image/svg+xml' } });
+      return original(input, options);
+    };
+  });
+  await click('Add');
+  await page.locator('input[type=url]').fill('https://paper.test/go');
+  await click('Adapt Into Readable Article');
+  await view.waitFor();
+  const [doc] = await savedArticles(page);
+  assert.ok(doc.paragraphs.some((p) => p.text.includes('A trip along the bay.')));
+  assert.equal(doc.lead, 'https://news.test/travel/bay-full.jpg');
+  assert.ok(doc.offline);
+  assert.deepEqual(errors, []);
+});
+
+test('an X post with a linked story opens while its cover is pending and saves it later', async (t) => {
+  const { page, click, view, errors } = await reader(t);
+  await page.evaluate(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      const url = String(input);
+      if (url.startsWith('https://api.fxtwitter.com/')) return Response.json({ tweet: {
+        text: 'An essay about the sea https://paper.test/travel'
+      } });
+      if (url.startsWith('https://api.microlink.io/') && new URL(url).searchParams.get('url') === 'https://paper.test/travel') {
+        return Response.json({ data: { image: { url: '/sea.jpg' } } });
+      }
+      if (url === 'https://paper.test/sea.jpg') {
+        await new Promise((resolve) => { window.finishCover = resolve; });
+        return new Response('<svg xmlns="http://www.w3.org/2000/svg" width="900" height="400"><rect width="900" height="400" fill="blue"/></svg>',
+          { headers: { 'Content-Type': 'image/svg+xml' } });
+      }
+      return original(input, options);
+    };
+  });
+  await click('Add');
+  await page.locator('input[type=url]').fill('https://x.com/author/status/22');
+  await click('Adapt Into Readable Article');
+  await view.waitFor();
+  const [before] = await savedArticles(page);
+  assert.equal(before.offline, false);
+  await page.evaluate(() => window.finishCover());
+  await click('Library');
+  await page.locator('.latest-item .book-cover img').waitFor();
+  const [after] = await savedArticles(page);
+  assert.equal(after.offline, true);
+  assert.deepEqual(before.paragraphs, after.paragraphs);
+  assert.deepEqual(errors, []);
+});
+
 test('X article media, retry from stored URLs and recovery when only web metadata is available', async (t) => {
   const { page, click, button, view, errors } = await reader(t);
   await page.addInitScript(() => {

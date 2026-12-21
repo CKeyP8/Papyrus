@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { AddSheet } from './components/AddSheet';
 import { LibraryView } from './components/LibraryView';
 import { ReaderView } from './components/ReaderView';
-import { importArticleFromUrl } from './core/linkAdapters';
+import { importArticleFromUrl, linkImportMessage } from './core/linkAdapters';
 import { measureSavedCovers, repairMissingCovers } from './core/articleCovers';
 import { usePapyrusStore } from './core/store';
 import { PDF_FILTERS, READING_THEMES } from './core/themes';
@@ -24,7 +24,7 @@ export function App() {
   } = usePapyrusStore();
 
   const [addSheetOpen, setAddSheetOpen] = useState(false);
-  const [sharedUrl, setSharedUrl] = useState('');
+  const [failedShare, setFailedShare] = useState<{ url: string; error: string }>();
 
   useEffect(() => {
     hydrate();
@@ -79,9 +79,8 @@ export function App() {
         showToast('Saved to Papyrus');
         openDocument(doc.id);
       })
-      .catch(() => {
-        // If automatic capture hits an error, open Add Sheet prefilled with the URL so user sees the message/retry
-        setSharedUrl(incomingUrl);
+      .catch((error) => {
+        setFailedShare({ url: incomingUrl, error: linkImportMessage(error) });
         setAddSheetOpen(true);
       });
   }, [hydrated]);
@@ -121,7 +120,7 @@ export function App() {
       ) : (
         <LibraryView
           onOpenAdd={() => {
-            setSharedUrl('');
+            setFailedShare(undefined);
             setAddSheetOpen(true);
           }}
         />
@@ -130,10 +129,11 @@ export function App() {
       {addSheetOpen && (
         <AddSheet
           theme={theme}
-          initialUrl={sharedUrl}
+          initialUrl={failedShare?.url}
+          initialError={failedShare?.error}
           onClose={() => {
             setAddSheetOpen(false);
-            setSharedUrl('');
+            setFailedShare(undefined);
           }}
         />
       )}

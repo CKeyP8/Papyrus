@@ -6,7 +6,7 @@ A calm, offline-first personal iOS reader (PWA) for **EPUB books**, **PDF docume
 
 - **Unified Local Library (IndexedDB + Offline PWA):** Upload `.epub` and `.pdf` files directly from the iPhone **Files** app. Books, highlights, notes, bookmarks, and AI summaries live locally on your device.
 - **Covers everywhere:** Every item in the library grid is a 2:3 jacket with the title and author below it. Latest articles keeps its wide 16:9 cards, where the photo bleeds edge to edge. A grid image whose shape is close to 2:3 fills the jacket; a wide article photo or a drawing is shown whole over colours sampled from its own edges, so its writing is never cropped away. Papyrus scores the page's images and keeps looking past the site-wide share banner for the article's own lead photo, fetching up to three in parallel, retrying through the optional Worker and a public image resizer, and saving a local copy for offline reading.
-- **Saving a link always has a fallback:** A shared link is read through the reader service, through your optional Worker, or through the page's own metadata — one service being slow or down never stops the import. Pictures inside an article are kept as reading blocks with their captions, in reading order, and each one retries through the Worker and the public resizer when a site blocks hotlinking, so it still shows while you read.
+- **Saving a link:** Papyrus tries alternative sources when a service is unavailable. Pictures and captions appear in the article. If a cover is slow to download, you can start reading while it finishes saving in the background.
 - **Reading fills the screen:** With the bars hidden, Long scroll runs edge to edge under the status bar and the home indicator. Text still begins below the clock, and reading positions are measured from that line.
 - **Dynamic Platform Filter Pills:** Filter pills stay hidden until you add at least one item from that platform/format.
 - **Apple Books-Style EPUB & Article Reader:** 4 iOS reading themes (*Paper, Sepia, Quiet, Midnight OLED*), 4 typefaces, dynamic font size/spacing/margins, Pages and Long scroll modes, highlights (4 colors) + Markdown-exportable Notebook, bookmarks, and in-document search.
@@ -47,9 +47,17 @@ New EPUB imports use the publisher's EPUB 2 or EPUB 3 contents when available. E
 3. *(Optional)* Add a 2-step Apple Shortcut (**Settings → iPhone Share Sheet Shortcut** inside Papyrus) so *Share → Save to Papyrus* works directly from X, Reddit, Medium, and Hacker News.
 4. *(Optional)* Upgrade your iPhone voice for free in **Settings → Accessibility → Read & Speak → Voices → English** (download **Ava** or **Zoe** Enhanced/Premium).
 
-## Optional $0/month Cloudflare Worker (CORS-Free Reddit & Medium)
+## Save a public link
 
-X posts/threads and Hacker News work directly out of the box. For 100% reliable Reddit & Medium extraction:
+Paste a link in **Add → Web Link** or use the iPhone shortcut. For an X Article, copy the link to the **post that published it** (`x.com/name/status/…`). A direct `x.com/i/article/…` link may lead to a sign-in screen. Share the last post in a thread to include up to 20 earlier posts from the same author.
+
+If a site requires sign-in or the reader services are unavailable, try again later or choose **Paste Text**. To get newly supported pictures inside a previously saved article, import a new copy. **Refresh cover** changes only the library image.
+
+Link imports can send the URL to external services. Papyrus uses FxTwitter and, when needed, VxTwitter for public X posts. It may request a cover for a linked story from Microlink. Web extraction uses Jina Reader, Microlink, the publisher where supported, and your optional Worker. Image retries may use wsrv.nl. Use **Paste Text** for private material.
+
+## Optional Cloudflare Worker
+
+For sites that block browser requests, you can run the included Worker as another extraction route.
 
 ```bash
 cd worker
