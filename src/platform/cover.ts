@@ -219,7 +219,18 @@ function scoreImage(
   return score - index * 0.04;
 }
 
-/** Load one candidate: direct, worker, then the public proxy, and a display-only copy last. */
+/** Try the same photo at a smaller size before substituting another illustration. */
+function smallerXPhoto(src: string): string | undefined {
+  const match = src.match(/^https:\/\/pbs\.twimg\.com\/media\/([\w-]+)(?:\.(jpg|png|webp))?(\?[^#]*)?$/i);
+  if (!match) return;
+  const params = new URLSearchParams(match[3]);
+  const format = match[2] || params.get('format');
+  if (!format || !/^(jpg|png|webp)$/i.test(format)) return;
+  const url = 'https://pbs.twimg.com/media/' + match[1] + '?format=' + format + '&name=small';
+  return url === src ? undefined : url;
+}
+
+/** Load one candidate, keeping a display-only copy as a last resort. */
 async function probe(
   src: string,
   index: number,
@@ -242,7 +253,8 @@ async function probe(
   let fetchedDirectly = false;
   // Decode every response, including the proxies'. A successful HTTP response can
   // still contain an error page, a tracking pixel, or a corrupt image.
-  for (const url of [src, workerImageProxyUrl(src, workerUrl), publicImageProxyUrl(src)]) {
+  const smaller = src === lead ? smallerXPhoto(src) : undefined;
+  for (const url of [src, smaller, workerImageProxyUrl(src, workerUrl), publicImageProxyUrl(src)]) {
     if (!url || remaining() <= 0) continue;
     const blob = await fetchImageBlob(url, remaining());
     if (!blob) continue;
@@ -286,7 +298,7 @@ async function pickBest(sources: string[], workerUrl: string | undefined, deadli
   let start = 0;
   if (lead && sources[0] === lead && !LOGO_HINT.test(lead)) {
     start = 1;
-    const leadDeadline = sources.length > 1 ? Math.min(deadline, Date.now() + 11000) : deadline;
+    const leadDeadline = sources.length > 1 ? deadline - 4000 : deadline;
     best = await probe(lead, 0, workerUrl, leadDeadline, lead);
     if (best) found.push(best);
   }
@@ -475,7 +487,8 @@ export async function prepareCover(doc: PapyrusDocument, workerUrl?: string) {
   const ordered = lead ? [lead, ...urls.filter((url) => url !== lead)] : urls;
   doc.coverCandidates = [...new Set(ordered)].slice(0, 12);
   resetCover(doc);
-  const { best, release } = await pickBest(doc.coverCandidates, workerUrl, Date.now() + 15000, lead);
+  const budget = lead && smallerXPhoto(lead) ? 23000 : 15000;
+  const { best, release } = await pickBest(doc.coverCandidates, workerUrl, Date.now() + budget, lead);
   try {
     if (!best) return;
     applyProbe(doc, best);

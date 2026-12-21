@@ -864,6 +864,45 @@ test('X article share URL preserves keyed media in order and saves only the decl
   assert.deepEqual(errors, []);
 });
 
+test('a failed full-size X cover retries the same photo before other artwork', async (t) => {
+  const { page, click, view, errors } = await reader(t);
+  await page.evaluate(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      const url = String(input);
+      if (url.startsWith('https://api.fxtwitter.com/')) return Response.json({ tweet: {
+        article: {
+          title: 'The birds of winter',
+          cover_media: { media_info: { original_img_url: 'https://pbs.twimg.com/media/cover_1-A.jpg' } },
+          media_entities: [{ media_info: { original_img_url: 'https://media.test/other.jpg' } }],
+          content: { blocks: [{ text: 'An early morning on the lake.' }] }
+        }
+      } });
+      if (url.startsWith('https:')) {
+        sessionStorage.photos = (sessionStorage.photos || '') + url + '\n';
+        if (url.endsWith('.jpg')) throw new TypeError('Image transfer failed');
+        if (url.endsWith('name=small')) return new Response(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="680" height="272"><rect width="680" height="272" fill="green"/></svg>',
+          { headers: { 'Content-Type': 'image/svg+xml' } });
+        return new Response('', { status: 404 });
+      }
+      return original(input, options);
+    };
+  });
+  await click('Add');
+  await page.locator('input[type=url]').fill('https://x.com/birds/status/333');
+  await click('Adapt Into Readable Article');
+  await view.waitFor();
+  const [doc] = await savedArticles(page);
+  assert.ok(doc.offline && doc.aspect === 2.5);
+  assert.equal(doc.lead, 'https://pbs.twimg.com/media/cover_1-A.jpg');
+  assert.deepEqual(await page.evaluate(() => sessionStorage.photos.trim().split('\n')), [
+    'https://pbs.twimg.com/media/cover_1-A.jpg',
+    'https://pbs.twimg.com/media/cover_1-A?format=jpg&name=small'
+  ]);
+  assert.deepEqual(errors, []);
+});
+
 test('X fallback recovers a photo post and never saves previews or login pages', async (t) => {
   const { page, click, view, errors } = await reader(t);
   await page.addInitScript(() => {
