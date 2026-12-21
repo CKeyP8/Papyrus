@@ -1045,6 +1045,95 @@ test('a web article keeps the pictures inside its body, at full size', async (t)
   assert.deepEqual(errors, []);
 });
 
+test('the article photo wins over the site-wide share banner', async (t) => {
+  const { page, view, click, errors } = await reader(t);
+  await page.addInitScript(() => {
+    const nativeFetch = window.fetch.bind(window);
+    const image = (width, height, colour) =>
+      new Response(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="${width}" height="${height}" fill="${colour}"/></svg>`,
+        { headers: { 'Content-Type': 'image/svg+xml' } }
+      );
+    window.fetch = async (input, options) => {
+      const url = String(input);
+      if (url.startsWith('https://r.jina.ai/')) {
+        return Response.json({
+          data: {
+            title: 'The long walk',
+            content:
+              'The path begins at the gate.\n\n![The valley](/photos/valley.jpg)\n\nIt climbs for a mile.'
+          }
+        });
+      }
+      // A branded 1200x630 share card, the kind most sites declare for social previews.
+      if (url.startsWith('https://api.microlink.io/')) {
+        return Response.json({ data: { image: { url: 'https://paper.test/share-card.jpg', width: 1200, height: 630 } } });
+      }
+      if (url === 'https://paper.test/share-card.jpg') return image(1200, 630, '#111111');
+      if (url === 'https://paper.test/photos/valley.jpg') return image(900, 600, '#c8a06a');
+      return nativeFetch(input, options);
+    };
+  });
+  await page.goto(page.url() + '?add=https://paper.test/walk');
+  await view.waitFor();
+  await click('Library');
+  const cover = page.locator('.latest-item .book-cover img');
+  await cover.waitFor();
+  // The story's own photo is stored, not the banner.
+  assert.ok(
+    await cover.evaluate(async (el) => {
+      await el.decode();
+      const ctx = document.createElement('canvas').getContext('2d');
+      ctx.drawImage(el, 0, 0, 1, 1);
+      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+      return r > 150 && g > 120 && b < 140;
+    })
+  );
+  assert.deepEqual(errors, []);
+});
+
+test('a body picture the host blocks still loads through the proxy', async (t) => {
+  // WebKit's service worker serves image requests itself, so Playwright cannot
+  // stand in for the picture hosts here. Chromium covers the retry chain.
+  if (useWebkit) return t.skip('WebKit bypasses request interception for images');
+  const { page, view, errors } = await reader(t);
+  // The <img> tag loads outside window.fetch, so both hosts are served at the network layer.
+  const photo = (colour) => ({
+    status: 200,
+    contentType: 'image/svg+xml',
+    body: `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="800" height="500" fill="${colour}"/></svg>`
+  });
+  await page.route('https://paper.test/**', (route) =>
+    route.request().url().endsWith('/photos/pier.jpg')
+      ? route.fulfill({ status: 403, body: 'blocked' })
+      : route.continue()
+  );
+  await page.route('https://wsrv.nl/**', (route) => route.fulfill(photo('#4a6f8a')));
+  await page.addInitScript(() => {
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      const url = String(input);
+      if (url.startsWith('https://api.microlink.io/')) return Response.json({ data: {} });
+      if (url.startsWith('https://r.jina.ai/')) {
+        return Response.json({
+          data: {
+            title: 'Blocked photograph',
+            content: 'A line of text.\n\n![The pier](/photos/pier.jpg)\n\nAnother line closes it.'
+          }
+        });
+      }
+      return nativeFetch(input, options);
+    };
+  });
+  await page.goto(page.url() + '?add=https://paper.test/pier');
+  await view.waitFor();
+  await page.waitForFunction(() => {
+    const img = document.querySelector('.text-viewport figure img');
+    return !!img && img.complete && img.naturalWidth > 0 && img.src.startsWith('https://wsrv.nl/');
+  });
+  assert.deepEqual(errors, []);
+});
+
 test('an unreachable reader service still imports through page metadata', async (t) => {
   const { page, view, click, errors } = await reader(t);
   await page.addInitScript(() => {

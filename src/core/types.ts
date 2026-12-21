@@ -118,6 +118,8 @@ export interface PapyrusDocument {
   coverEdges?: string;
   /** The point of the cover worth keeping when a wide or tall image is cropped to 2:3, as percentages. */
   coverFocus?: { x: number; y: number };
+  /** The article's own lead picture, the one shown inside its body. Preferred over a share image. */
+  coverLead?: string;
   /** Keep source URLs for retry until the article has an offline cover. */
   coverCandidates?: string[];
   /** True for a source image, false for the generated fallback. */

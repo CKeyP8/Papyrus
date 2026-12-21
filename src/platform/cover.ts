@@ -172,6 +172,8 @@ interface Probe {
   img: HTMLImageElement;
   /** Pixels can be read, so an offline copy can be stored. */
   local: boolean;
+  /** This is the article's own lead picture, not a site-wide share banner. */
+  lead: boolean;
   objectUrl?: string;
   score: number;
 }
@@ -185,7 +187,19 @@ function usableImage(img: HTMLImageElement, remote: boolean) {
   return w >= 160 && h >= 100 && ratio <= 4 && ratio >= 0.25;
 }
 
-function scoreImage(img: HTMLImageElement, src: string, index: number, local: boolean) {
+/** A share-card image: the 1.91:1 / 1200x630 banner most sites declare for social previews. */
+function looksLikeShareCard(img: HTMLImageElement) {
+  const ratio = img.naturalWidth / img.naturalHeight;
+  return (Math.abs(ratio - 1.905) < 0.06 || Math.abs(ratio - 2) < 0.06) && img.naturalWidth >= 600;
+}
+
+function scoreImage(
+  img: HTMLImageElement,
+  src: string,
+  index: number,
+  local: boolean,
+  lead?: string
+) {
   const w = img.naturalWidth;
   const h = img.naturalHeight;
   const ratio = w / h;
@@ -197,20 +211,30 @@ function scoreImage(img: HTMLImageElement, src: string, index: number, local: bo
   if (Math.abs(ratio - 1) < 0.08 && Math.max(w, h) < 500) score -= 0.35;
   // Lead photos are landscape; a portrait or square image is usually incidental.
   if (ratio >= 1.3 && ratio <= 2.2) score += 0.1;
+  // The story's own picture outranks a site-wide share banner of the same size.
+  if (lead && src === lead) score += 0.5;
+  else if (looksLikeShareCard(img)) score -= 0.25;
   if (!local) score -= 0.15;
   // The page's own preferred image (og:image, cover media) comes first.
   return score - index * 0.04;
 }
 
 /** Load one candidate: direct, worker, then the public proxy, and a display-only copy last. */
-async function probe(src: string, index: number, workerUrl: string | undefined, deadline: number): Promise<Probe | null> {
+async function probe(
+  src: string,
+  index: number,
+  workerUrl: string | undefined,
+  deadline: number,
+  lead?: string
+): Promise<Probe | null> {
   const remaining = () => Math.min(6000, deadline - Date.now());
   const remote = /^https?:\/\//i.test(src);
   if (!remote) {
     try {
       const img = await decodeImage(src, remaining());
       if (!usableImage(img, false) || isEmptyFrame(img)) return null;
-      return { src, img, local: true, score: scoreImage(img, src, index, true) };
+      const isLead = Boolean(lead && src === lead);
+      return { src, img, local: true, lead: isLead, score: scoreImage(img, src, index, true, lead) };
     } catch {
       return null;
     }
@@ -227,7 +251,8 @@ async function probe(src: string, index: number, workerUrl: string | undefined, 
     try {
       const img = await decodeImage(objectUrl, remaining());
       if (usableImage(img, true) && !isEmptyFrame(img)) {
-        return { src, img, local: true, objectUrl, score: scoreImage(img, src, index, true) };
+        const isLead = Boolean(lead && src === lead);
+        return { src, img, local: true, lead: isLead, objectUrl, score: scoreImage(img, src, index, true, lead) };
       }
     } catch {
       // Try the next route.
@@ -241,7 +266,10 @@ async function probe(src: string, index: number, workerUrl: string | undefined, 
     if (remaining() <= 0) break;
     try {
       const img = await decodeImage(src, remaining(), candidate.referrerPolicy);
-      if (usableImage(img, true)) return { src, img, local: false, score: scoreImage(img, src, index, false) };
+      if (usableImage(img, true)) {
+        const isLead = Boolean(lead && src === lead);
+        return { src, img, local: false, lead: isLead, score: scoreImage(img, src, index, false, lead) };
+      }
     } catch {
       // Try the next referrer policy.
     }
@@ -250,18 +278,21 @@ async function probe(src: string, index: number, workerUrl: string | undefined, 
 }
 
 /** Try candidates three at a time and keep the best one that decodes. */
-async function pickBest(sources: string[], workerUrl: string | undefined, deadline: number) {
+async function pickBest(sources: string[], workerUrl: string | undefined, deadline: number, lead?: string) {
   const found: Probe[] = [];
   let best: Probe | null = null;
+  // Even a large share banner is not proof that the best picture was found: look past it
+  // for the article's own lead photo. Only a real lead picture ends the search early.
   for (let i = 0; i < sources.length && Date.now() < deadline; i += 3) {
-    const batch = await Promise.all(sources.slice(i, i + 3).map((src, j) => probe(src, i + j, workerUrl, deadline)));
+    const batch = await Promise.all(
+      sources.slice(i, i + 3).map((src, j) => probe(src, i + j, workerUrl, deadline, lead))
+    );
     for (const p of batch) {
       if (!p) continue;
       found.push(p);
       if (!best || p.score > best.score) best = p;
     }
-    // A large local photo is good enough. Otherwise look further down the list.
-    if (best?.local && best.score >= 0.3) break;
+    if (best?.lead) break;
   }
   return {
     best,
@@ -427,13 +458,18 @@ export async function prepareCover(doc: PapyrusDocument, workerUrl?: string) {
     ...doc.chapters.flatMap((ch) => ch.paragraphs.map((p) => p.imageUrl))
   ];
   const urls = choices.map(sanitizeCoverUrl).filter((url): url is string => !!url);
-  doc.coverCandidates = [...new Set(urls)].slice(0, 12);
+  // The article's own lead picture is preferred and also ends the search as soon as it
+  // decodes, so a site-wide share banner never becomes the cover by being first.
+  const lead = sanitizeCoverUrl(doc.coverLead || doc.chapters.flatMap((ch) => ch.paragraphs).find((p) => p.imageUrl)?.imageUrl);
+  const ordered = lead ? [lead, ...urls.filter((url) => url !== lead)] : urls;
+  doc.coverCandidates = [...new Set(ordered)].slice(0, 12);
   resetCover(doc);
-  const { best, release } = await pickBest(doc.coverCandidates, workerUrl, Date.now() + 15000);
+  const { best, release } = await pickBest(doc.coverCandidates, workerUrl, Date.now() + 15000, lead);
   try {
     if (!best) return;
     applyProbe(doc, best);
     doc.hasOriginalCover = true;
+    doc.coverLead = lead;
     if (doc.coverImage?.startsWith('data:')) delete doc.coverCandidates;
   } finally {
     release();

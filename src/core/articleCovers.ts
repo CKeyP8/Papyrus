@@ -42,20 +42,21 @@ async function findAndSaveCover(id: string, repairing: boolean): Promise<CoverRe
       const attempted = new Set(copy.coverCandidates);
       next.coverCandidates = urls.filter((url) => !attempted.has(url));
       next.chapters = []; // The first pass already tried the stored paragraph images.
+      next.coverLead = undefined; // Its lead picture lived in those paragraphs.
     }
     if (next.coverCandidates?.length) await prepareCover(next, settings.workerUrl);
     const better = next.hasOriginalCover && next.coverImage && (!found || next.coverImage.startsWith('data:'));
     if (better) copy = next;
   }
 
-  const { coverImage, coverTone, coverCandidates, hasOriginalCover, coverAspect, coverEdges, coverFocus } = copy;
+  const { coverImage, coverTone, coverCandidates, coverLead, hasOriginalCover, coverAspect, coverEdges, coverFocus } = copy;
   if (!coverImage || !hasOriginalCover) throw new Error('No usable cover');
   const latest = usePapyrusStore.getState().documents.find((item) => item.id === id);
   if (!latest) throw new Error('Article removed');
   if (latest.coverImage !== doc.coverImage) return 'kept';
   if (!repairing && existing?.startsWith('data:') && !coverImage.startsWith('data:')) return 'kept';
   // updateCover merges into the current document, preserving changes during the lookup.
-  await updateCover(id, { coverImage, coverTone, coverCandidates, hasOriginalCover, coverAspect, coverEdges, coverFocus });
+  await updateCover(id, { coverImage, coverTone, coverCandidates, coverLead, hasOriginalCover, coverAspect, coverEdges, coverFocus });
   return coverImage.startsWith('data:') ? 'offline' : 'online';
 }
 

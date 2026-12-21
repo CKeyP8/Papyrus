@@ -51,12 +51,45 @@ import { AiChatSheet } from './AiChatSheet';
 import { AudioMiniPlayer } from './AudioMiniPlayer';
 import { PdfCanvasView } from './PdfCanvasView';
 import { PLATFORM_META, PlatformGlyph, useResilientImage } from './PlatformLogo';
+import { coverImageCandidates } from '../platform/cover';
 
 interface ReaderViewProps {
   doc: PapyrusDocument;
 }
 
 type ReaderSheet = null | 'appearance' | 'toc' | 'search' | 'ai-chat' | 'note' | 'recap';
+
+/**
+ * A picture inside the article. Publishers commonly block hotlinking, so the image
+ * falls back through the default referrer, the Worker proxy and the public resizer,
+ * the same way covers do, instead of showing a broken frame.
+ */
+const ArticleImage: React.FC<{ src: string; alt: string; paged: boolean }> = ({ src, alt, paged }) => {
+  const workerUrl = usePapyrusStore((s) => s.settings.workerUrl);
+  const candidates = useMemo(() => coverImageCandidates(src, workerUrl), [src, workerUrl]);
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const active = candidates[attempt];
+  useEffect(() => {
+    setAttempt(0);
+    setFailed(false);
+  }, [src, workerUrl]);
+  if (failed) return null;
+  return (
+    <img
+      src={active?.src || src}
+      key={`${src}|${attempt}`}
+      alt={alt}
+      referrerPolicy={active?.referrerPolicy || 'no-referrer'}
+      className="w-full rounded-xl object-contain max-h-[420px] mx-auto"
+      loading={paged ? 'eager' : 'lazy'}
+      onError={() => {
+        if (attempt + 1 < candidates.length) setAttempt(attempt + 1);
+        else setFailed(true);
+      }}
+    />
+  );
+};
 
 export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
   const {
@@ -513,13 +546,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
     if (p.imageUrl) {
       return (
         <figure key={p.id} data-paragraph={idx} className="my-5 break-inside-avoid">
-          <img
-            src={p.imageUrl}
-            alt={p.imageCaption || ''}
-            referrerPolicy="no-referrer"
-            className="w-full rounded-xl object-contain max-h-[420px] mx-auto"
-            loading={paged ? 'eager' : 'lazy'}
-          />
+          <ArticleImage src={p.imageUrl} alt={p.imageCaption || ''} paged={paged} />
           {p.imageCaption && (
             <figcaption className="text-xs text-center mt-1.5 font-ui" style={{ color: theme.muted }}>
               {p.imageCaption}

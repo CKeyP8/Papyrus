@@ -51,11 +51,15 @@ function htmlToParagraphs(html: string, idPrefix: string, baseUrl?: string): Tex
     if (tag === 'img') {
       const src = lazyImageSrc(el, baseUrl);
       if (src) {
+        const alt = el.getAttribute('alt')?.trim() || '';
+        // A <figure> usually carries the real caption outside the alt attribute.
+        const caption =
+          el.closest('figure')?.querySelector('figcaption')?.textContent?.replace(/\s+/g, ' ').trim() || alt;
         out.push({
           id: `${idPrefix}-img-${idx++}`,
-          text: el.getAttribute('alt')?.trim() || '',
+          text: alt,
           imageUrl: src,
-          imageCaption: el.getAttribute('alt')?.trim() || undefined
+          imageCaption: caption || undefined
         });
       }
       return;
@@ -243,6 +247,33 @@ function firstSrcsetUrl(srcset: string | null): string | null {
   return best?.url ?? null;
 }
 
+/**
+ * The article's own lead picture: the largest picture inside article/main. A site-wide
+ * share banner is not the story, so a declared body picture always wins over it.
+ */
+function leadImage(doc: Document, pageUrl: string): string | undefined {
+  const scope = doc.querySelector('article, main, [role="main"]') || doc.body;
+  if (!scope) return undefined;
+  let best: { url: string; area: number } | undefined;
+  for (const img of scope.querySelectorAll('img')) {
+    if (/avatar|profile|logo|badge|emoji|icon|mugshot|headshot|byline/i.test([img.className, img.getAttribute('alt')].join(' '))) continue;
+    const w = Number(img.getAttribute('width') || '0');
+    const h = Number(img.getAttribute('height') || '0');
+    if ((w > 0 && w < 160) || (h > 0 && h < 100)) continue;
+    const src = [
+      firstSrcsetUrl(img.getAttribute('srcset') || img.getAttribute('data-srcset')),
+      ...['data-src', 'data-lazy-src', 'data-original', 'src'].map((attr) => img.getAttribute(attr))
+    ]
+      .map((value) => normalizeImageUrl(value, pageUrl))
+      .find(Boolean);
+    if (!src) continue;
+    // Declared pixels rank first; a picture with no declared size still counts as a lead.
+    const area = (w || 0) * (h || 0);
+    if (!best || area > best.area) best = { url: src, area };
+  }
+  return best?.url;
+}
+
 function extractImages(doc: Document, pageUrl: string): string[] {
   const images = new Set<string>();
   const add = (value: unknown) => {
@@ -417,7 +448,8 @@ async function fetchXDirect(rawUrl: string, idPrefix: string): Promise<PapyrusDo
     ...chain.flatMap(tweetImages),
     ...chain.flatMap((tw) => tw.quote ? tweetImages(tw.quote) : [])
   ], rawUrl);
-  let coverImage: string | undefined = coverCandidates[0];
+  const coverLead = coverCandidates[0];
+  let coverImage: string | undefined = coverLead;
 
   if (article?.content?.blocks && article.content.blocks.length > 0) {
     article.content.blocks.forEach((b, idx) => {
@@ -480,6 +512,7 @@ async function fetchXDirect(rawUrl: string, idPrefix: string): Promise<PapyrusDo
     subtitle: chain.length > 1 ? `Unrolled Thread · ${chain.length} posts` : 'X Post',
     sourceUrl: rawUrl,
     coverImage,
+    coverLead,
     coverCandidates,
     hasOriginalCover: Boolean(coverImage),
     addedAt: Date.now(),
@@ -725,6 +758,8 @@ interface WorkerExtractPayload {
   subtitle?: string;
   coverImage?: string;
   coverCandidates?: string[];
+  /** The URL after redirects, so relative picture paths resolve against the real page. */
+  resolvedUrl?: string;
   html?: string;
   paragraphs?: TextParagraph[];
   comments?: CommentItem[];
@@ -738,6 +773,7 @@ async function fetchViaWorker(
   author: string;
   subtitle?: string;
   coverImage?: string;
+  coverLead?: string;
   coverCandidates?: string[];
   paragraphs: TextParagraph[];
   comments?: CommentItem[];
@@ -753,34 +789,42 @@ async function fetchViaWorker(
   const contentType = res.headers.get('content-type') || '';
   if (contentType.includes('application/json')) {
     const data = (await res.json()) as WorkerExtractPayload;
+    // A redirect (short links, http -> https) moves the page; relative images follow it.
+    const pageUrl = data.resolvedUrl && /^https?:\/\//i.test(data.resolvedUrl) ? data.resolvedUrl : rawUrl;
     const idPrefix = `wrk-${Date.now()}`;
     let paragraphs = data.paragraphs || [];
     const coverCandidates = imageUrls([
       data.coverImage,
       ...(Array.isArray(data.coverCandidates) ? data.coverCandidates : [])
-    ], rawUrl);
+    ], pageUrl);
     let title = data.title || rawUrl;
     let author = data.author || new URL(rawUrl).hostname.replace(/^www\./, '');
+    let coverLead = leadImageParagraph(paragraphs, pageUrl);
 
     if (data.html) {
       const dom = new DOMParser().parseFromString(data.html, 'text/html');
-      coverCandidates.push(...extractImages(dom, rawUrl));
+      const fromHtml = extractImages(dom, pageUrl);
+      coverCandidates.push(...fromHtml);
+      coverLead = coverLead || leadImage(dom, pageUrl);
       const parsed = paragraphs.length ? undefined : new Readability(dom).parse();
       if (parsed?.title) title = parsed.title;
       if (parsed?.byline) author = parsed.byline;
       if (parsed?.content) {
-        paragraphs = htmlToParagraphs(parsed.content, idPrefix);
+        paragraphs = htmlToParagraphs(parsed.content, idPrefix, pageUrl);
+        coverLead = coverLead || leadImageParagraph(paragraphs, pageUrl);
       }
     }
 
-    const coverImage = coverCandidates[0] || (await fetchOgCoverFallback(rawUrl));
+    const ordered = withLeadFirst(imageUrls(coverCandidates, pageUrl), coverLead);
+    const coverImage = ordered[0] || (await fetchOgCoverFallback(rawUrl));
 
     return {
       title,
       author,
       subtitle: data.subtitle,
       coverImage,
-      coverCandidates,
+      coverLead: coverLead || coverImage,
+      coverCandidates: ordered,
       paragraphs,
       comments: data.comments,
       platform: data.platform
@@ -790,18 +834,40 @@ async function fetchViaWorker(
   // Raw HTML response from generic proxy
   const html = await res.text();
   const dom = new DOMParser().parseFromString(html, 'text/html');
-  const coverCandidates = extractImages(dom, rawUrl);
-  const coverImage = coverCandidates[0] || (await fetchOgCoverFallback(rawUrl));
+  const pageUrl = res.url && /^https?:\/\//i.test(res.url) ? res.url : rawUrl;
+  const coverCandidates = extractImages(dom, pageUrl);
   const parsed = new Readability(dom).parse();
   const idPrefix = `web-${Date.now()}`;
-  const paragraphs = parsed?.content ? htmlToParagraphs(parsed.content, idPrefix) : [];
+  const paragraphs = parsed?.content ? htmlToParagraphs(parsed.content, idPrefix, pageUrl) : [];
+  const coverLead = leadImage(dom, pageUrl) || leadImageParagraph(paragraphs, pageUrl);
+  const ordered = withLeadFirst(coverCandidates, coverLead);
   return {
     title: parsed?.title || dom.title || rawUrl,
     author: parsed?.byline || new URL(rawUrl).hostname.replace(/^www\./, ''),
-    coverImage,
-    coverCandidates,
+    coverImage: ordered[0] || (await fetchOgCoverFallback(rawUrl)),
+    coverLead,
+    coverCandidates: ordered,
     paragraphs
   };
+}
+
+/** The first picture inside the article body, in reading order. */
+function leadImageParagraph(paragraphs: TextParagraph[], pageUrl: string): string | undefined {
+  for (const p of paragraphs) {
+    if (!p.imageUrl) continue;
+    const url = normalizeImageUrl(p.imageUrl, pageUrl);
+    if (url) return url;
+  }
+  return undefined;
+}
+
+/** Move the article's own lead picture in front; a share banner must not outrank it. */
+function withLeadFirst(urls: string[], lead?: string): string[] {
+  const unique = [...new Set(urls)];
+  if (!lead) return unique;
+  const at = unique.indexOf(lead);
+  if (at > 0) unique.unshift(...unique.splice(at, 1));
+  return unique;
 }
 
 /**
@@ -889,14 +955,17 @@ export async function fetchArticleImages(source: string, workerUrl: string): Pro
   const platform = detectPlatform(source);
   try {
     const fresh = await importArticleFromUrl(source, workerUrl);
+    // The article's own lead picture comes first so a retry prefers it too.
     return imageUrls([
+      fresh.coverLead,
       fresh.coverImage,
       ...(fresh.coverCandidates || []),
       ...fresh.chapters.flatMap((chapter) => chapter.paragraphs.map((p) => p.imageUrl))
     ], source);
   } catch {
     if (workerUrl.trim() || platform === 'x' || platform === 'reddit') return [];
-    return (await fetchWebArticle(source, `cover-${Date.now()}`)).coverCandidates;
+    const fallback = await fetchWebArticle(source, `cover-${Date.now()}`);
+    return imageUrls([fallback.coverLead, fallback.coverImage, ...fallback.coverCandidates], source);
   }
 }
 
@@ -1027,29 +1096,34 @@ async function fetchWebArticle(normalizedUrl: string, idPrefix: string) {
   const dom = metadata?.html ? new DOMParser().parseFromString(metadata.html, 'text/html') : null;
   const title: string = reader?.title || metadata?.title || new URL(normalizedUrl).hostname;
 
-  const candidates: unknown[] = [metadata?.image];
+  // The story's own picture, not the site-wide share banner, is what a reader expects to see.
+  const declaredLead = dom ? leadImage(dom, normalizedUrl) : undefined;
+  const candidates: unknown[] = [];
   if (dom) candidates.push(...extractImages(dom, normalizedUrl));
   for (const [label, image] of Object.entries(reader?.images || {})) {
     if (!/\b(?:avatar|icon|logo|badge|profile|headshot)\b/i.test(label)) {
       candidates.push(/^https?:\/\//i.test(label) ? label : image);
     }
   }
-  const coverCandidates = imageUrls(candidates, normalizedUrl);
 
   let paragraphs = reader?.content ? markdownBlocks(reader.content, idPrefix, normalizedUrl) : [];
   if (!paragraphs.some((p) => p.text.length > 1) && dom) {
     const parsed = new Readability(dom).parse();
     if (parsed?.content) paragraphs = htmlToParagraphs(parsed.content, idPrefix, normalizedUrl);
   }
-  // Inline pictures also make good covers, after the page's own lead image.
-  for (const p of paragraphs) if (p.imageUrl) candidates.push(p.imageUrl);
-  if (candidates.length > 1) coverCandidates.push(...imageUrls(candidates.slice(1), normalizedUrl));
+  // A picture inside the body is the article itself. Only when the body has none do we
+  // fall back to the metadata image, which is often a branded share banner.
+  const bodyImages = imageUrls(paragraphs.map((p) => p.imageUrl), normalizedUrl);
+  const coverLead = bodyImages[0] || declaredLead;
+  candidates.push(metadata?.image, ...bodyImages);
+  const coverCandidates = withLeadFirst(imageUrls(candidates, normalizedUrl), coverLead);
 
   return {
     title,
     author: new URL(normalizedUrl).hostname.replace(/^www\./, ''),
     coverImage: coverCandidates[0],
-    coverCandidates: [...new Set(coverCandidates)],
+    coverLead,
+    coverCandidates,
     paragraphs
   };
 }
@@ -1063,6 +1137,7 @@ function buildArticleDoc(
     author: string;
     subtitle?: string;
     coverImage?: string;
+    coverLead?: string;
     coverCandidates?: string[];
     paragraphs: TextParagraph[];
     comments?: CommentItem[];
@@ -1077,6 +1152,7 @@ function buildArticleDoc(
     subtitle: data.subtitle,
     sourceUrl,
     coverImage: data.coverImage,
+    coverLead: data.coverLead,
     coverCandidates: data.coverCandidates,
     hasOriginalCover: Boolean(data.coverImage),
     addedAt: Date.now(),

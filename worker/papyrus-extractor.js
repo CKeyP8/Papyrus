@@ -165,12 +165,29 @@ function absolute(value, base) {
   }
 }
 
+/** The largest candidate in a srcset, resolved against the page. */
+function srcsetUrl(srcset, base) {
+  if (!srcset) return undefined;
+  let best;
+  for (const part of srcset.split(/,\s+|,(?=https?:\/\/)/i)) {
+    const [url, desc] = part.trim().split(/\s+/);
+    if (!url) continue;
+    const score = desc?.endsWith('w')
+      ? parseInt(desc, 10) || 0
+      : desc?.endsWith('x')
+        ? (parseFloat(desc) || 1) * 400
+        : 100;
+    if (!best || score > best.score) best = { url, score };
+  }
+  return best ? absolute(best.url, base) : undefined;
+}
+
 /** Best-effort picture list, used when the client has no DOM to parse (JSON mode). */
 function imagesFromHtml(html, base) {
   const found = [];
   const add = (value) => {
     const url = absolute(value, base);
-    if (url && !SKIP_IMAGE.test(url) && !found.includes(url)) found.push(url);
+    if (url && !SKIP_IMAGE.test(url) && !/\.svg(?:[?#]|$)/i.test(url) && !found.includes(url)) found.push(url);
   };
   add(
     metaContent(html, [
@@ -183,6 +200,8 @@ function imagesFromHtml(html, base) {
   for (const match of html.matchAll(/<img\b[^>]*>/gi)) {
     const tag = match[0];
     const src =
+      srcsetUrl(tag.match(/srcset=["']([^"']+)["']/i)?.[1], base) ||
+      srcsetUrl(tag.match(/data-srcset=["']([^"']+)["']/i)?.[1], base) ||
       tag.match(/data-src=["']([^"']+)["']/i)?.[1] ||
       tag.match(/data-lazy-src=["']([^"']+)["']/i)?.[1] ||
       tag.match(/data-original=["']([^"']+)["']/i)?.[1] ||
@@ -214,7 +233,14 @@ async function handleWeb(targetUrl) {
     /<title[^>]*>([^<]+)<\/title>/i
   ]);
   const coverCandidates = imagesFromHtml(html, res.url || targetUrl);
-  return jsonResponse({ html, title, coverImage: coverCandidates[0], coverCandidates });
+  // The client needs the post-redirect URL so relative pictures resolve correctly.
+  return jsonResponse({
+    html,
+    title,
+    resolvedUrl: res.url || targetUrl,
+    coverImage: coverCandidates[0],
+    coverCandidates
+  });
 }
 
 export default {
