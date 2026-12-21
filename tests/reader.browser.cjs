@@ -193,6 +193,7 @@ test('pages across chapters, touch, offline resume and exact format round trips'
   };
   await upload(await sampleBook());
   await settle();
+  assert.equal(await page.getByRole('button', { name: 'Article translation' }).count(), 0);
   const start = await position();
   assert.equal(start.page, 1);
   assert.ok(start.total > 6);
@@ -367,6 +368,7 @@ test('long book: page numbers become exact and run continuously across chapters'
 test('PDF pages and long scroll keep the exact page and offset', async (t) => {
   const { page, click, settle, upload, errors } = await reader(t);
   await upload(await samplePdf(12));
+  assert.equal(await page.getByRole('button', { name: 'Article translation' }).count(), 0);
   const current = () => page.locator('.reading-progress').evaluate((el) => Number(el.dataset.page));
   const scroller = page.locator('[data-pdf-scroll]');
   const top = () => scroller.evaluate((el) => el.scrollTop);
@@ -1478,6 +1480,184 @@ test('an unreachable reader service still imports through page metadata', async 
   await view.waitFor();
   await view.getByText('The wheel had not turned for forty years.').first().waitFor();
   assert.equal(await view.locator('figure img').count(), 1);
+  assert.deepEqual(errors, []);
+});
+
+async function setupTranslation({ page, click }) {
+  await click('Settings');
+  await page.locator('input[type=password]').fill('test-only');
+  await click('Library');
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      if (String(input) !== 'https://openrouter.ai/api/v1/chat/completions') return original(input, options);
+      const body = JSON.parse(options.body);
+      const parts = JSON.parse(body.messages[1].content);
+      const calls = JSON.parse(sessionStorage.requests || '[]');
+      calls.push({ model: body.model, parts, format: body.response_format });
+      sessionStorage.requests = JSON.stringify(calls);
+      if (sessionStorage.fail === 'second' && calls.length === 2) return new Response('raw upstream text', { status: 429 });
+      if (sessionStorage.fail === 'incomplete') return Response.json({ choices: [{ message: { content: '{"0":"Incomplete"}' } }] });
+      if (sessionStorage.fail === 'wait') {
+        await new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason)));
+      }
+      const english = {
+        'La rivière': 'The river', 'Le matin': 'Morning', 'Le vieux pont': 'The old bridge',
+        'Le soleil se lève sur la rivière et les oiseaux chantent dans les arbres.':
+          'The sun rises over the river and the birds sing in the trees.',
+        'Les enfants regardent les bateaux passer sous le pont.': 'The children watch the boats pass under the bridge.'
+      };
+      const result = Object.fromEntries(Object.entries(parts).map(([key, value]) =>
+        [key, english[value] || 'English ' + key + ' ' + value.slice(-15)]));
+      const content = '\x60\x60\x60json\n' + JSON.stringify(result) + '\n\x60\x60\x60';
+      return Response.json({ choices: [{ message: { content } }] });
+    };
+  });
+  await page.reload();
+}
+
+function requests(page) {
+  return page.evaluate(() => JSON.parse(sessionStorage.requests || '[]'));
+}
+
+async function pasteArticle({ page, click, view }, title, body) {
+  await click('Add');
+  await click('Paste Text');
+  await page.getByPlaceholder('Title (optional)').fill(title);
+  await page.locator('textarea').fill(body);
+  await click('Save to Library');
+  await view.waitFor();
+}
+
+test('article translation detects French locally and keeps the original, caption and all three modes offline', async (t) => {
+  const app = await reader(t);
+  const { page, view, click, button, errors } = app;
+  await setupTranslation(app);
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      if (String(input).startsWith('https://api.fxtwitter.com/')) {
+        return Response.json({ tweet: { article: {
+          title: 'La rivière',
+          media_entities: [{ media_id: '11', media_info: { original_img_url: 'https://media.test/bridge.jpg' } }],
+          content: {
+            blocks: [
+              { type: 'header-one', text: 'Le matin' },
+              { text: 'Le soleil se lève sur la rivière et les oiseaux chantent dans les arbres.' },
+              { type: 'atomic', text: ' ', entityRanges: [{ key: 1 }] },
+              { type: 'blockquote', text: 'Les enfants regardent les bateaux passer sous le pont.' }
+            ],
+            entityMap: [{ key: '1', value: { data: { mediaItems: [{ mediaId: '11', altText: 'Le vieux pont' }] } } }]
+          }
+        } } });
+      }
+      if (String(input).startsWith('https://media.test/')) return new Response(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"><rect width="800" height="400" fill="#82a498"/></svg>',
+        { headers: { 'Content-Type': 'image/svg+xml' } });
+      return original(input, options);
+    };
+  });
+  await page.goto(page.url() + '?add=https://x.com/riviere/status/543');
+  await view.getByText('French', { exact: true }).waitFor();
+  assert.equal((await requests(page)).length, 0);
+  const [original] = await savedArticles(page);
+  await click('Translate to English');
+  await view.getByText('Saved offline').waitFor();
+  const [call] = await requests(page);
+  assert.equal(call.model, 'google/gemma-4-31b-it:free');
+  assert.equal(call.format.type, 'json_object');
+  assert.equal(Object.keys(call.parts).length, 5);
+  assert.doesNotMatch(JSON.stringify(call.parts), /https:|apiKey/);
+  assert.equal(await view.locator('h1').innerText(), 'The river');
+  assert.equal(await view.locator('figcaption').innerText(), 'The old bridge');
+  assert.equal(await view.locator('[data-paragraph="3"] [data-text]').innerText(), 'The children watch the boats pass under the bridge.');
+  assert.equal(await button('Translated').getAttribute('aria-pressed'), 'true');
+  await click('Original');
+  assert.equal(await view.locator('h1').innerText(), 'La rivière');
+  await click('Bilingual');
+  assert.match(await view.locator('[data-paragraph="1"] [data-text]').innerText(), /Le soleil.*\s+The sun/);
+  assert.equal(await view.locator('figure').count(), 1);
+  assert.deepEqual((await savedArticles(page))[0], original);
+  await click('Library');
+  await page.context().setOffline(true);
+  await page.reload();
+  await button('Read La rivière').last().click();
+  await view.getByText('Saved offline').waitFor();
+  assert.equal(await button('Bilingual').getAttribute('aria-pressed'), 'true');
+  await click('Translated');
+  assert.equal(await view.locator('h1').innerText(), 'The river');
+  await click('Original');
+  assert.equal(await view.locator('figcaption').innerText(), 'Le vieux pont');
+  assert.equal((await requests(page)).length, 1);
+  assert.deepEqual(errors, []);
+});
+
+test('translation resumes after a rate limit, keeps long paragraphs and switches languages mid-page', async (t) => {
+  const app = await reader(t);
+  const { page, view, click, button, errors, settle, position } = app;
+  await setupTranslation(app);
+  await page.evaluate(() => { sessionStorage.fail = 'second'; });
+  const long = 'Este es un artículo en español sobre la historia de las ciudades. '.repeat(100) + 'FINAL.';
+  const more = Array.from({ length: 45 }, (_, i) => 'Por la mañana caminamos por las calles de Madrid. Número ' + i);
+  await pasteArticle(app, 'Madrid', [long, ...more].join('\n\n'));
+  await view.getByText('Spanish', { exact: true }).waitFor();
+  await click('Translate to English');
+  await page.getByRole('alert').filter({ hasText: 'request limit' }).waitFor();
+  assert.equal((await requests(page)).length, 2);
+  await click('Library');
+  await page.reload();
+  await button('Read Madrid').last().click();
+  await click('Resume translation');
+  await view.getByText('Saved offline').waitFor();
+  const calls = await requests(page);
+  assert.deepEqual(calls[1].parts, calls[2].parts);
+  const all = Object.assign({}, ...calls.map((call) => call.parts));
+  assert.equal(Object.values(all).join(' ').replace(/\s/g, ''), ['Madrid', long, ...more].join('').replace(/\s/g, ''));
+  assert.match(await view.locator('[data-paragraph="0"] [data-text]').innerText(), /FINAL\./);
+  await click('Bilingual');
+  await view.evaluate((el) => { el.scrollTop = el.querySelector('[data-paragraph="20"]').offsetTop; });
+  await settle();
+  await click('Switch to pages');
+  await settle();
+  assert.ok((await position()).page > 1);
+  await click('Next page');
+  await click('Article translation');
+  const sheet = page.getByRole('dialog', { name: 'Article translation' });
+  await sheet.getByRole('button', { name: 'Original', exact: true }).click();
+  await settle();
+  assert.ok((await position()).page > 1);
+  assert.equal(await view.locator('[data-paragraph="0"] [data-text]').textContent(), long);
+  assert.equal((await requests(page)).length, calls.length);
+  assert.deepEqual(errors, []);
+});
+
+test('translation handles missing keys, cancellation and malformed replies without damaging the source', async (t) => {
+  const app = await reader(t);
+  const { page, click, view, button, errors } = app;
+  await pasteArticle(app, 'العالم', 'مرحبا بالعالم. هذه مقالة باللغة العربية عن الثقافة والفنون والموسيقى في العالم.');
+  await view.getByText('Arabic', { exact: true }).waitFor();
+  await click('Translate to English');
+  await page.getByRole('alert').filter({ hasText: 'API key' }).waitFor();
+  await click('Library');
+  await setupTranslation(app);
+  await button('Read العالم').last().click();
+  await page.evaluate(() => { sessionStorage.fail = 'wait'; });
+  await click('Translate to English');
+  await click('Pause translation');
+  await page.evaluate(() => { sessionStorage.fail = 'incomplete'; });
+  await click('Translate to English');
+  await page.getByRole('alert').filter({ hasText: 'incomplete' }).waitFor();
+  assert.equal(await view.locator('h1').innerText(), 'العالم');
+  await page.evaluate(() => { delete sessionStorage.fail; });
+  await click('Try again');
+  await view.getByText('Saved offline').waitFor();
+  assert.equal((await requests(page)).length, 3);
+  await click('Library');
+  await pasteArticle(app, 'A walk', 'The path climbed steadily through a quiet valley. The morning was sunny and warm.');
+  assert.equal(await button('Translate to English').count(), 0);
+  await click('Article translation');
+  await page.getByRole('dialog').getByRole('button', { name: 'Translate to English' }).waitFor();
+  assert.equal((await requests(page)).length, 3);
   assert.deepEqual(errors, []);
 });
 

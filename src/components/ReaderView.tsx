@@ -15,6 +15,7 @@ import {
   Pencil,
   ExternalLink,
   Headphones,
+  Languages,
   List,
   Loader2,
   Search,
@@ -25,6 +26,8 @@ import {
 import { explainPassage, type Citation } from '../core/aiClient';
 import { chapterStart } from '../core/readingPosition';
 import { RecapSheet } from './RecapSheet';
+import { ArticleTranslation } from './ArticleTranslation';
+import { planArticle, translatedView } from '../core/translation';
 import { usePapyrusStore } from '../core/store';
 import {
   FONT_MAP,
@@ -57,7 +60,7 @@ interface ReaderViewProps {
   doc: PapyrusDocument;
 }
 
-type ReaderSheet = null | 'appearance' | 'toc' | 'search' | 'ai-chat' | 'note' | 'recap';
+type ReaderSheet = null | 'appearance' | 'toc' | 'search' | 'ai-chat' | 'note' | 'recap' | 'translation';
 
 /**
  * A picture inside the article. Publishers commonly block hotlinking, so the image
@@ -91,7 +94,25 @@ const ArticleImage: React.FC<{ src: string; alt: string; paged: boolean }> = ({ 
   );
 };
 
-export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
+export const ReaderView: React.FC<ReaderViewProps> = ({ doc: source }) => {
+  const { title, chapters, kind, englishTranslation, translationMode } = source;
+  const plan = useMemo(() => kind === 'article' ? planArticle(title, chapters) : null, [kind, title, chapters]);
+  const view = useMemo(() => {
+    if (!plan || !englishTranslation || !translationMode || translationMode === 'original') return null;
+    return translatedView(title, chapters, plan, englishTranslation.parts, translationMode);
+  }, [title, chapters, plan, englishTranslation, translationMode]);
+  const doc = view ? { ...source, ...view } : source;
+  const bilingual = translationMode === 'bilingual';
+  const toolbarTitle = bilingual ? source.title : doc.title;
+  const renderText = (text: string, original: string) => {
+    if (!bilingual || !text.startsWith(original + '\n\n')) return text;
+    return (
+      <>
+        <span dir="auto" className="block opacity-75">{original + '\n\n'}</span>
+        <span lang="en" dir="ltr" className="block mt-1.5">{text.slice(original.length + 2)}</span>
+      </>
+    );
+  };
   const {
     settings,
     highlights,
@@ -536,6 +557,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
   const lineH = LINE_HEIGHT_MAP[settings.lineHeight];
 
   const renderParagraphBlock = (p: TextParagraph, idx: number, chIdx: number) => {
+    const original = source.chapters[chIdx].paragraphs[idx];
     // Older imports kept the title as paragraph zero. Leave its index intact for saved notes.
     if (!isArticle && idx === 0 && p.isHeading && p.text === doc.chapters[chIdx].title) return null;
     const hl = highlightsByParagraph.get(p.id);
@@ -549,7 +571,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
           <ArticleImage src={p.imageUrl} alt={p.imageCaption || ''} paged={paged} />
           {p.imageCaption && (
             <figcaption className="text-xs text-center mt-1.5 font-ui" style={{ color: theme.muted }}>
-              {p.imageCaption}
+              {renderText(p.imageCaption, original.imageCaption || original.text)}
             </figcaption>
           )}
         </figure>
@@ -573,8 +595,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
             outlineOffset: isSelected ? 3 : undefined
           }}
         >
-          <span data-text className={hl ? `hl-${hl.color}` : ''}>
-            {p.text}
+          <span data-text dir={isArticle ? 'auto' : undefined} className={hl ? `hl-${hl.color}` : ''}>
+            {renderText(p.text, original.text)}
           </span>
           {hl?.note && (
             <span
@@ -738,6 +760,29 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
     [doc.chapters, isArticle, settings, measureChapter]
   );
   const showHero = isArticle && (renderChapter === null || renderChapter === 0);
+  const translationControls = (expanded = false) => plan && (
+    <ArticleTranslation
+      article={source}
+      theme={theme}
+      language={plan.language}
+      total={plan.parts.length}
+      expanded={expanded}
+      beforeChange={() => {
+        capture();
+        setSelectedPara(null);
+        if (audioOpen) {
+          speechEngine.stop();
+          setAudioOpen(false);
+        }
+      }}
+      onSelect={expanded ? () => setActiveSheet(null) : undefined}
+      onSettings={() => {
+        capture();
+        setLibraryTab('settings');
+        goToLibrary();
+      }}
+    />
+  );
   const toolButton = (icon: React.ReactNode, title: string, onClick: () => void, active = false) => (
     <button
       type="button"
@@ -806,8 +851,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
           <span>Library</span>
         </button>
         <div className="flex-1 min-w-0 text-center text-[12px] font-medium truncate" style={{ color: chromeTheme.muted }}>
-          {doc.title}
+          {toolbarTitle}
         </div>
+        {plan && plan.parts.length > 0 && (
+          <button type="button" aria-label="Article translation" onClick={() => setActiveSheet('translation')}
+            className="w-9 h-9 rounded-full grid place-items-center shrink-0 cursor-pointer"
+            style={{ color: view ? theme.accent : theme.text }}>
+            <Languages size={18} />
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setActiveSheet('search')}
@@ -1048,9 +1100,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
 
                   <h1
                     className="font-display font-bold text-[25px] leading-[1.2]"
+                    dir="auto"
                     style={{ color: theme.text }}
                   >
-                    {doc.title}
+                    {renderText(doc.title, source.title)}
                   </h1>
                   <div
                     className="flex flex-wrap items-center justify-between gap-2 mt-1.5 text-xs"
@@ -1074,6 +1127,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                       </a>
                     )}
                   </div>
+
+                  {articleTab === 'article' && (
+                    <div aria-hidden={activeSheet === 'translation' || undefined}>{translationControls()}</div>
+                  )}
 
                   {/* Quick AI Summary / Ask AI / Listen Action Strip */}
                   <div
@@ -1258,7 +1315,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
                   setActiveSheet('toc');
                 }}
               >
-                {isPdf || isArticle ? doc.title : chapter?.title}
+                {isPdf || isArticle ? toolbarTitle : chapter?.title}
               </button>
             )}
             <span className="tabular-nums shrink-0" style={{ color: chromeTheme.muted }} data-level>
@@ -1447,7 +1504,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
 
       {activeSheet === 'recap' && (
         <RecapSheet
-          doc={doc}
+          doc={source}
           theme={chromeTheme}
           placeLabel={placeLabel}
           onClose={() => setActiveSheet(null)}
@@ -1465,7 +1522,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
       {/* ================================================================= */}
       {activeSheet === 'ai-chat' && (
         <AiChatSheet
-          doc={doc}
+          doc={source}
           theme={chromeTheme}
           initialChatId={chatId}
           quote={askQuote}
@@ -1502,6 +1559,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc }) => {
               className="w-10 h-1 rounded-full mx-auto mb-3 shrink-0"
               style={{ background: chromeTheme.dark ? 'rgba(255,255,255,0.24)' : 'rgba(0,0,0,0.18)' }}
             />
+
+            {activeSheet === 'translation' && (
+              <div role="dialog" aria-label="Article translation" className="pb-5">
+                <div className="flex items-center justify-between mb-4">
+                  <h3 className="font-semibold text-base">Article translation</h3>
+                  <button type="button" aria-label="Close translation" className="w-8 h-8 grid place-items-center rounded-full"
+                    style={{ background: sheetCard }} onClick={() => setActiveSheet(null)}>
+                    <X size={16} />
+                  </button>
+                </div>
+                {translationControls(true)}
+              </div>
+            )}
 
             {/* APPEARANCE SHEET (PDF vs EPUB/Article) */}
             {activeSheet === 'appearance' && (

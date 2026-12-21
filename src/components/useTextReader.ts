@@ -26,7 +26,18 @@ const IMAGE_WEIGHT = 700;
 const HEADER_WEIGHT = 240;
 
 function characterRect(block: HTMLElement, offset: number): DOMRect | undefined {
-  const text = block.querySelector('[data-text]')?.firstChild;
+  const content = block.querySelector('[data-text]');
+  let text = content?.firstChild;
+  // Bilingual paragraphs have one span per language. Positions still refer
+  // to a single sequence of characters within the original paragraph ID.
+  if (content && text?.nodeType === Node.ELEMENT_NODE) {
+    const firstLength = text.textContent?.length || 0;
+    if (offset >= firstLength && text.nextSibling) {
+      offset -= firstLength;
+      text = text.nextSibling;
+    }
+    text = text.firstChild;
+  }
   if (!text?.textContent) return block.getClientRects()[0];
   const range = document.createRange();
   const index = Math.max(0, Math.min(offset, text.textContent.length - 1));

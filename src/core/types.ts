@@ -9,6 +9,7 @@ export type PlatformSource =
   | 'web';
 
 export type DocumentKind = 'epub' | 'pdf' | 'article';
+export type TranslationMode = 'original' | 'translated' | 'bilingual';
 
 export type HighlightColor = 'yellow' | 'green' | 'blue' | 'pink';
 
@@ -149,6 +150,9 @@ export interface PapyrusDocument {
   hasBinaryBlob?: boolean;
 
   // Cached AI artifacts
+  /** Completed segments, in the order defined by the versioned article translation plan. */
+  englishTranslation?: { version: 1; parts: string[] };
+  translationMode?: TranslationMode;
   summary?: AiSummary;
   recap?: AiRecap;
   /** Older imports have one conversation. Migrate it when loading the library. */

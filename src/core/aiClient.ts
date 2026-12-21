@@ -10,17 +10,19 @@ export interface AiProviderPreset {
   keyHint: string;
 }
 
+export const FREE_GEMMA = 'google/gemma-4-31b-it:free';
+
 export const AI_PROVIDER_PRESETS: Record<AiProviderId, AiProviderPreset> = {
   openrouter: {
     id: 'openrouter',
     name: 'OpenRouter',
     baseUrl: 'https://openrouter.ai/api/v1/chat/completions',
-    defaultModel: 'google/gemini-2.0-flash-exp:free',
+    defaultModel: FREE_GEMMA,
     suggestedModels: [
-      'google/gemini-2.0-flash-exp:free',
-      'google/gemini-2.5-flash',
-      'deepseek/deepseek-chat-v3-0324:free',
-      'anthropic/claude-3.5-sonnet'
+      FREE_GEMMA,
+      'google/gemma-4-26b-a4b-it:free',
+      'openrouter/free',
+      'google/gemini-2.5-flash'
     ],
     badge: '1 Key · Any Model + Free Tiers',
     keyHint: 'sk-or-v1-...'
@@ -158,10 +160,11 @@ export function buildDocumentContext(doc: PapyrusDocument, budget = 26000): stri
 const CITE_RULE =
   "When you rely on a passage, cite it with the bracketed label from the text, e.g. [Ch. 3], [p. 12] or [¶4]. Never discuss events past the reader's position.";
 
-async function callLlm(
+export async function callLlm(
   config: AiConfig,
   systemPrompt: string,
-  messages: { role: 'user' | 'assistant'; content: string }[]
+  messages: { role: 'user' | 'assistant'; content: string }[],
+  translation?: { signal: AbortSignal }
 ): Promise<string> {
   const apiKey = config.apiKey.trim();
   if (!apiKey && config.provider !== 'custom') {
@@ -175,6 +178,7 @@ async function callLlm(
   if (config.provider === 'anthropic') {
     const res = await fetch(preset.baseUrl, {
       method: 'POST',
+      signal: translation?.signal,
       headers: {
         'Content-Type': 'application/json',
         'x-api-key': apiKey,
@@ -183,7 +187,7 @@ async function callLlm(
       },
       body: JSON.stringify({
         model,
-        max_tokens: 1024,
+        max_tokens: translation ? 6144 : 1024,
         system: systemPrompt,
         messages
       })
@@ -216,10 +220,14 @@ async function callLlm(
 
   const res = await fetch(url, {
     method: 'POST',
+    signal: translation?.signal,
     headers,
     body: JSON.stringify({
       model,
-      temperature: 0.35,
+      temperature: translation ? 0.1 : 0.35,
+      ...(translation && config.provider === 'openrouter' && model === FREE_GEMMA
+        ? { response_format: { type: 'json_object' } }
+        : {}),
       messages: [{ role: 'system', content: systemPrompt }, ...messages]
     })
   });

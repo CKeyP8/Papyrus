@@ -22,6 +22,14 @@ Use **•••** on a cover to add a title to multiple collections. You can als
 
 Papyrus checks for missing or blank covers when you open the app online or reconnect. For articles saved from a link, you can also tap **Find cover** or use **••• → Refresh cover**. Only the artwork changes. Sites that block downloads may require an internet connection to show their images.
 
+## Read articles in English
+
+Choose a provider and enter your API key in **Settings → AI Provider**. The default OpenRouter model is **Gemma 4 31B (free)**, `google/gemma-4-31b-it:free`. You can select another model. Provider limits and fees depend on your choice.
+
+Papyrus estimates the article language on your device. Tap **Translate to English** under the article title. If a short or mixed-language post is misidentified, tap the translation icon in the top bar. Translation sends the title, article text and image captions to the configured AI provider. Long articles use several requests. You can pause and resume at the last saved section.
+
+Choose **Original**, **Translated** or **Bilingual** under the title or from the top bar. Bilingual mode pairs each original paragraph with its English translation. The original article stays intact. Completed translations and your chosen view are saved on this device and work offline. Remote pictures may still require a connection. Community comments, EPUBs and PDFs are outside article translation.
+
 ## Use Notebook
 
 **Notes** opens first. Tap **New note** for an independent note or hold a paragraph in the reader and choose **Note**. Open the passage link on an attached note to return to the text. **Highlights** keeps your marked passages, even when you remove an attached note. **Copy Markdown** includes your personal notes and highlights.
