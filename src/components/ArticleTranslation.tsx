@@ -1,6 +1,8 @@
-import { Check, Languages, Loader2, Pause } from 'lucide-react';
+import { useState } from 'react';
+import { Check, ChevronRight, Languages, Loader2, Pause, RefreshCw } from 'lucide-react';
 import { usePapyrusStore } from '../core/store';
 import { AI_PROVIDER_PRESETS } from '../core/aiClient';
+import { ModelPicker } from './ModelPicker';
 import type { ThemePalette } from '../core/themes';
 import type { PapyrusDocument, TranslationMode } from '../core/types';
 
@@ -17,16 +19,20 @@ interface Props {
   beforeChange: () => void;
   onSettings: () => void;
   onSelect?: () => void;
+  onOptions: () => void;
 }
 
-export function ArticleTranslation({ article, theme, language, total, expanded, beforeChange, onSettings, onSelect }: Props) {
-  const { translateArticle, setTranslationMode, translationJobs, settings } = usePapyrusStore();
+export function ArticleTranslation({ article, theme, language, total, expanded, beforeChange, onSettings, onSelect, onOptions }: Props) {
+  const { translateArticle, discardTranslationDraft, setTranslationMode, translationJobs, settings } = usePapyrusStore();
   const job = translationJobs[article.id];
   const done = article.englishTranslation?.parts.length || 0;
   const complete = done === total;
-  const busy = !complete && !!job?.controller;
+  const busy = !!job?.controller;
+  const draft = article.translationDraft;
+  const progress = complete ? draft?.parts.length ?? 0 : done;
   const mode = article.translationMode || 'original';
-  const provider = AI_PROVIDER_PRESETS[settings.ai.provider].name;
+  const preset = AI_PROVIDER_PRESETS[settings.ai.provider];
+  const [model, setModel] = useState(settings.ai.model.trim() || preset.defaultModel);
   if (!total || (!expanded && language === 'English' && !done && !busy && !job?.error)) return null;
 
   return (
@@ -60,15 +66,22 @@ export function ArticleTranslation({ article, theme, language, total, expanded, 
           <Languages size={15} style={{ color: theme.accent }} />
           {language || 'Article'}{done || busy ? ' → English' : ''}
         </span>
-        {complete ? (
-          <span role="status" className="flex items-center gap-1 text-[11px]" style={{ color: theme.accent }}>
-            <Check size={13} /> Saved offline
-          </span>
-        ) : busy ? (
+        {busy ? (
           <button type="button" aria-label="Pause translation" onClick={() => job.controller?.abort()}
             className="flex items-center gap-1.5 font-semibold py-2" style={{ color: theme.accent }}>
             <Pause size={13} /> Pause
           </button>
+        ) : complete ? (
+          expanded ? (
+            <span role="status" className="flex items-center gap-1 text-[11px]" style={{ color: theme.accent }}>
+              <Check size={13} /> Saved offline
+            </span>
+          ) : (
+            <button type="button" aria-label="Translation options" onClick={onOptions}
+              className="flex items-center gap-1 py-1 text-[11px]" style={{ color: theme.accent }}>
+              <Check size={13} /> {draft ? 'Replacement paused' : 'Saved offline'} <ChevronRight size={12} />
+            </button>
+          )
         ) : (
           <button type="button" onClick={() => { beforeChange(); void translateArticle(article.id); }}
             className="rounded-full px-3 py-2 font-semibold cursor-pointer" style={{ color: theme.accent, background: theme.accentSoft }}>
@@ -79,13 +92,54 @@ export function ArticleTranslation({ article, theme, language, total, expanded, 
       {busy && (
         <div role="status" className="flex items-center gap-2 py-1" style={{ color: theme.accent }}>
           <Loader2 className="animate-spin" size={13} />
-          Translating{done ? ' · ' + Math.floor(done / total * 100) + '%' : '…'}
+          {complete ? 'Replacing translation' : 'Translating'}{progress ? ' · ' + Math.floor(progress / total * 100) + '%' : '…'}
         </div>
       )}
       {!!done && !complete && !busy && (
         <p className="mt-1 text-[11px]" style={{ color: theme.muted }}>
           {Math.floor(done / total * 100)}% saved. Remaining text appears in the original language.
         </p>
+      )}
+      {expanded && complete && (
+        <div className="mt-4 pt-4 border-t" style={{ borderColor: theme.border }}>
+          <div className="text-sm font-semibold" style={{ color: theme.text }}>Translate again</div>
+          {article.englishTranslation?.model && (
+            <p className="mt-1 break-all" style={{ color: theme.muted }}>Saved with {article.englishTranslation.model}</p>
+          )}
+          <p className="mt-2 leading-relaxed" style={{ color: theme.muted }}>
+            Your saved translation stays available until the new one is complete.
+            {draft ? ' ' + Math.floor(progress / total * 100) + '% of the new translation is saved.' : ' You can use a different model just for this article.'}
+          </p>
+          {!busy && (
+            <>
+              {!draft && settings.ai.provider === 'openrouter' && <ModelPicker theme={theme} value={model} onChange={setModel} />}
+              <label className="block mt-3 font-medium" style={{ color: theme.muted }}>
+                {draft ? AI_PROVIDER_PRESETS[draft.provider].name : preset.name} model ID
+                <input type="text" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                  className="mt-1.5 w-full px-3 py-2.5 rounded-xl border font-normal text-base"
+                  style={{ background: theme.card, color: theme.text, borderColor: theme.border }}
+                  value={draft?.model ?? model} readOnly={!!draft} onChange={(event) => setModel(event.target.value)} />
+              </label>
+              <div className="mt-3 flex items-center flex-wrap gap-3">
+                <button type="button" disabled={!draft && !model.trim()}
+                  onClick={() => { beforeChange(); void translateArticle(article.id, draft?.model ?? model); }}
+                  className="flex items-center justify-center gap-1.5 px-4 py-3 rounded-full font-semibold disabled:opacity-50"
+                  style={{ background: theme.accent, color: '#fff' }}>
+                  <RefreshCw size={14} /> {draft ? 'Resume replacement' : 'Replace translation'}
+                </button>
+                {draft ? (
+                  <button type="button" className="font-semibold py-2" style={{ color: theme.muted }}
+                    onClick={() => void discardTranslationDraft(article.id)}>Discard draft</button>
+                ) : !job?.error && (
+                  <button type="button" className="font-semibold py-2" style={{ color: theme.accent }} onClick={onSettings}>AI settings</button>
+                )}
+              </div>
+              <p className="mt-2 leading-relaxed" style={{ color: theme.muted }}>
+                This sends the original article to your AI provider. Charges may apply.
+              </p>
+            </>
+          )}
+        </div>
       )}
       {job?.error && (
         <div role="alert" className="mt-2 leading-relaxed" style={{ color: theme.text }}>
@@ -95,7 +149,7 @@ export function ArticleTranslation({ article, theme, language, total, expanded, 
       )}
       {expanded && !complete && !busy && (
         <p className="mt-3 leading-relaxed" style={{ color: theme.muted }}>
-          Translation sends the title, text and captions to {provider} using your selected model. Long articles may use several requests.
+          Translation sends the title, text and captions to {preset.name} using your selected model. Long articles may use several requests.
         </p>
       )}
     </div>

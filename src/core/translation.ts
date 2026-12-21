@@ -1,23 +1,6 @@
-import { francAll } from 'franc-min';
+import { languageOf } from './language';
 import { callLlm } from './aiClient';
-import type { AiConfig, ChapterContent, TranslationMode } from './types';
-
-/** Detect locally. Short clips and mixed-language text can still be translated manually. */
-function languageOf(sample: string) {
-  const text = sample.replace(/https?:\/\/\S+|@\w+/g, '').trim().slice(0, 2048);
-  const letters = text.match(/\p{L}/gu)?.length || 0;
-  if (letters < 6 || (letters < 24 && /\p{Script=Latin}/u.test(text))) return;
-  const [[code], second] = francAll(text, { minLength: 6 });
-  // Repeated trigrams compress the score gap in longer samples. Use it
-  // only to avoid claiming a language for an ambiguous short post.
-  if (code === 'und' || (letters < 120 && second && second[1] > 0.94)) return;
-  const language = /\p{Script=Hiragana}|\p{Script=Katakana}/u.test(text) && code === 'cmn' ? 'jpn' : code;
-  try {
-    return new Intl.DisplayNames(['en'], { type: 'language', fallback: 'none' }).of(language);
-  } catch {
-    return;
-  }
-}
+import type { AiConfig, ChapterContent, SummaryText, TranslationMode } from './types';
 
 // Split long paragraphs at sentence or word boundaries where possible. Count
 // code points so even unspaced scripts and emoji survive a hard split.
@@ -93,7 +76,7 @@ const instruction = [
   'Return only a JSON object with exactly the same numeric string keys and one non-empty English string per key.'
 ].join(' ');
 
-export async function translateBatch(parts: string[], start: number, config: AiConfig, signal: AbortSignal) {
+export async function translateBatch(parts: string[], start: number, config: AiConfig, signal: AbortSignal, replace = false) {
   const input: Record<string, string> = {};
   let size = 0;
   for (let i = start; i < parts.length && i < start + 32; i++) {
@@ -102,7 +85,34 @@ export async function translateBatch(parts: string[], start: number, config: AiC
     size += parts[i].length;
   }
 
-  const raw = await callLlm(config, instruction, [{ role: 'user', content: JSON.stringify(input) }], { signal });
+  const prompt = replace
+    ? instruction + ' Produce a fresh, idiomatic translation. Check the meaning of idioms and terminology in context.'
+    : instruction;
+  return translateValues(input, prompt, config, signal);
+}
+
+/** Only send the saved overview and its points. Re-summarizing the article could change the meaning. */
+export async function translateSummary(summary: SummaryText, config: AiConfig): Promise<SummaryText> {
+  const input = Object.fromEntries([summary.tldr, ...(summary.bullets || [])].map((text, i) => [i, text]));
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 90000);
+  try {
+    const [tldr, ...bullets] = await translateValues(input,
+      instruction + ' The first item is a saved summary and the rest are its key points. Keep every detail and point in order.',
+      config, controller.signal);
+    const language = languageOf([tldr, ...bullets].join(' '));
+    if (language && language !== 'English') throw new Error('The model did not return an English summary. Try again or change models.');
+    return { tldr, bullets };
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error('Translation timed out. Try again.');
+    throw error;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function translateValues(input: Record<string, string>, prompt: string, config: AiConfig, signal: AbortSignal) {
+  const raw = await callLlm(config, prompt, [{ role: 'user', content: JSON.stringify(input) }], { signal });
   const json = raw.replace(/^\x60{3}(?:json)?\s*/i, '').replace(/\s*\x60{3}$/, '');
   const result = JSON.parse(json);
   const keys = Object.keys(input);

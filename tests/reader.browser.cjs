@@ -2,6 +2,8 @@
 // Chrome by default; set BROWSER=webkit to use Playwright's WebKit (the engine behind iOS Safari).
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { readFile } = require('node:fs/promises');
+const { PDFDocument } = require('pdf-lib');
 const JSZip = require('jszip');
 const { chromium, webkit } = require('playwright-core');
 const useWebkit = process.env.BROWSER === 'webkit';
@@ -1492,23 +1494,39 @@ async function setupTranslation({ page, click }) {
     window.fetch = async (input, options) => {
       if (String(input) !== 'https://openrouter.ai/api/v1/chat/completions') return original(input, options);
       const body = JSON.parse(options.body);
+      const prompt = body.messages[0].content;
+      if (!prompt.startsWith('Translate')) {
+        const history = JSON.parse(sessionStorage.aiRequests || '[]');
+        history.push(body);
+        sessionStorage.aiRequests = JSON.stringify(history);
+        const content = prompt.includes('Summarize')
+          ? JSON.stringify(prompt.includes('in English')
+            ? { tldr: 'People are walking along the river in the morning.', bullets: ['The sun rises.'] }
+            : { tldr: 'Le village se réveille au bord de la rivière.', bullets: ['Le soleil se lève.', 'Les bateaux arrivent.'] })
+          : 'The village is near the river. [¶1]';
+        return Response.json({ choices: [{ message: { content } }] });
+      }
       const parts = JSON.parse(body.messages[1].content);
       const calls = JSON.parse(sessionStorage.requests || '[]');
       calls.push({ model: body.model, parts, format: body.response_format });
       sessionStorage.requests = JSON.stringify(calls);
       if (sessionStorage.fail === 'second' && calls.length === 2) return new Response('raw upstream text', { status: 429 });
+      if (sessionStorage.fail === 'later' && !('0' in parts)) return new Response('slow down', { status: 429 });
       if (sessionStorage.fail === 'incomplete') return Response.json({ choices: [{ message: { content: '{"0":"Incomplete"}' } }] });
+      if (sessionStorage.fail === 'hold') await new Promise((resolve) => { window.finishTranslation = resolve; });
       if (sessionStorage.fail === 'wait') {
         await new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason)));
       }
       const english = {
+        'Le village se réveille au bord de la rivière.': 'The village wakes up by the river.',
+        'Le soleil se lève.': 'The sun rises.', 'Les bateaux arrivent.': 'The boats arrive.',
         'La rivière': 'The river', 'Le matin': 'Morning', 'Le vieux pont': 'The old bridge',
         'Le soleil se lève sur la rivière et les oiseaux chantent dans les arbres.':
           'The sun rises over the river and the birds sing in the trees.',
         'Les enfants regardent les bateaux passer sous le pont.': 'The children watch the boats pass under the bridge.'
       };
       const result = Object.fromEntries(Object.entries(parts).map(([key, value]) =>
-        [key, english[value] || 'English ' + key + ' ' + value.slice(-15)]));
+        [key, body.model === 'test/alternate' ? 'Revised English ' + key : english[value] || 'English ' + key + ' ' + value.slice(-15)]));
       const content = '\x60\x60\x60json\n' + JSON.stringify(result) + '\n\x60\x60\x60';
       return Response.json({ choices: [{ message: { content } }] });
     };
@@ -1528,6 +1546,141 @@ async function pasteArticle({ page, click, view }, title, body) {
   await click('Save to Library');
   await view.waitFor();
 }
+
+test('model picker filters live rates, saves the selection and keeps a usable list offline', async (t) => {
+  const { page, click, button, errors } = await reader(t);
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      if (String(input) !== 'https://openrouter.ai/api/v1/models') return original(input, options);
+      if (!navigator.onLine) throw new TypeError('Offline');
+      sessionStorage.catalogOptions = JSON.stringify(options);
+      const row = (id, name, prompt, completion) => ({ id, name, pricing: { prompt, completion },
+        architecture: { input_modalities: ['text'], output_modalities: ['text'] } });
+      return Response.json({ data: [
+        row('openrouter/free', 'Free Models Router', '0', '0'),
+        row('deepseek/deepseek-v4-flash', 'DeepSeek V4 Flash', '0.00000009', '0.00000018'),
+        row('test/other:free', 'Another model', '0', '0'),
+        row('test/other:batch', 'Batch service', '0.0000001', '0.000001')
+      ] });
+    };
+  });
+  await page.reload();
+  await click('Settings');
+  await page.locator('input[type=password]').fill('test-only');
+  await click('Choose OpenRouter model');
+  await page.getByText('OpenRouter · 2 models').waitFor();
+  assert.ok(!(await page.evaluate(() => sessionStorage.catalogOptions)).includes('test-only'));
+  await click('Free');
+  await button(/Another model/).waitFor();
+  assert.equal(await button(/DeepSeek/).count(), 0);
+  await click('Paid');
+  await page.getByLabel('Search models').fill('deepseek');
+  assert.equal(await button(/Another model/).count(), 0);
+  assert.equal(await button(/Batch service/).count(), 0);
+  await page.getByText('$0.09 / $0.18').waitFor();
+  await button(/DeepSeek V4 Flash/).click();
+  const field = page.getByLabel('Model ID', { exact: true });
+  assert.equal(await field.inputValue(), 'deepseek/deepseek-v4-flash');
+  await click('Library');
+  await page.context().setOffline(true);
+  await page.reload();
+  await click('Settings');
+  assert.equal(await field.inputValue(), 'deepseek/deepseek-v4-flash');
+  await click('Choose OpenRouter model');
+  await page.getByText(/Saved list/).waitFor();
+  await click('Free');
+  await button(/Another model/).click();
+  assert.equal(await field.inputValue(), 'test/other:free');
+  await field.fill('my/manual-choice');
+  await click('OpenRouter');
+  assert.equal(await field.inputValue(), 'my/manual-choice');
+  assert.deepEqual(errors, []);
+});
+
+async function downloadArticle(page, click, format) {
+  await click('Export ' + format);
+  const download = page.waitForEvent('download', { timeout: 12000 });
+  await click('Download ' + format);
+  const file = await download;
+  assert.ok(file.suggestedFilename().endsWith('.' + format.toLowerCase()));
+  assert.doesNotMatch(file.suggestedFilename(), /[<>:"/\\|?*]/);
+  return readFile(await file.path());
+}
+
+test('article downloads reopen offline as safe standalone HTML and a multipage PDF', async (t) => {
+  const app = await reader(t);
+  const { page, click, errors, upload } = app;
+  const line = 'On a clear morning, Zoë left the café and walked along the river to the bridge. ';
+  const paragraphs = [line, 'مرحبا بالعالم. هذا اختبار للتصدير.', '<script>window.unwanted = true</script>',
+    ...Array.from({length: 54}, (_, i) => line.repeat(3) + i), 'The final paragraph.'];
+  await pasteArticle(app, 'Café / River: view?', paragraphs.join('\n\n'));
+  await click('Library');
+  await page.context().setOffline(true);
+  await page.reload();
+  await page.getByRole('button', {name: /Read Café/}).last().click();
+  await page.evaluate(() => Object.defineProperty(navigator, 'canShare', { value: () => false }));
+  await click('Export article');
+  const html = (await downloadArticle(page, click, 'HTML')).toString();
+  assert.ok(html.includes('مرحبا بالعالم') && html.includes('The final paragraph.'));
+  assert.ok(html.includes('Zoë') && html.includes('&lt;script&gt;'));
+  assert.doesNotMatch(html, /<script|<iframe|apiKey|chatHistory/i);
+  const tab = await page.context().browser().newPage();
+  await tab.setContent(html);
+  assert.equal(await tab.locator('article h1').innerText(), 'Café / River: view?');
+  assert.equal(await tab.locator('article p.body').count(), paragraphs.length);
+  await tab.close();
+  await click('Change format');
+  const pdf = await downloadArticle(page, click, 'PDF');
+  const saved = await PDFDocument.load(pdf);
+  assert.equal(saved.getTitle(), 'Café / River: view?');
+  assert.ok(saved.getPageCount() >= 4);
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const opened = await pdfjs.getDocument({ data: new Uint8Array(pdf), useSystemFonts: true }).promise;
+  const text = async (i) => (await (await opened.getPage(i)).getTextContent()).items.map(item => item.str).join(' ');
+  assert.match(await text(1), /Zoë left the café/);
+  assert.match(await text(opened.numPages), /The final paragraph/);
+  await opened.destroy();
+  await click('Close export');
+  await click('Library');
+  await upload({ name: 'reader.pdf', mimeType: 'application/pdf', buffer: pdf });
+  await page.locator('[data-pdf-page] canvas').first().waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Export article' }).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('share sheet receives a bilingual file and cancelled or unsupported shares keep it available', async (t) => {
+  const app = await reader(t);
+  const { page, click, view, errors } = app;
+  await setupTranslation(app);
+  await pasteArticle(app, 'La rivière', 'Les enfants regardent les bateaux passer sous le pont.');
+  await click('Translate to English');
+  await view.getByText('Saved offline').waitFor();
+  await click('Bilingual');
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'canShare', { value: ({files}) => files[0] instanceof File });
+    Object.defineProperty(navigator, 'share', { value: async ({files}) => {
+      window.outfile = files[0];
+      if (!window.attempted) {
+        window.attempted = true;
+        throw new DOMException('Cancelled', 'AbortError');
+      }
+      throw new DOMException('Blocked', 'NotAllowedError');
+    }});
+  });
+  await click('Export article');
+  await click('Export HTML');
+  await click('Save to Files');
+  const html = await page.evaluate(() => window.outfile.text());
+  assert.match(html, /La rivière/);
+  assert.match(html, /The children watch the boats/);
+  assert.doesNotMatch(html, /test-only|openrouter|apiKey/);
+  assert.equal(await page.getByRole('alert').count(), 0);
+  await click('Save to Files');
+  await page.getByRole('alert').filter({ hasText: 'Sharing is unavailable' }).waitFor();
+  await page.getByRole('button', { name: 'Download HTML' }).waitFor();
+  assert.deepEqual(errors, []);
+});
 
 test('article translation detects French locally and keeps the original, caption and all three modes offline', async (t) => {
   const app = await reader(t);
@@ -1578,6 +1731,17 @@ test('article translation detects French locally and keeps the original, caption
   assert.match(await view.locator('[data-paragraph="1"] [data-text]').innerText(), /Le soleil.*\s+The sun/);
   assert.equal(await view.locator('figure').count(), 1);
   assert.deepEqual((await savedArticles(page))[0], original);
+  await page.evaluate(() => Object.defineProperty(navigator, 'canShare', { value: () => false }));
+  await click('Export article');
+  const html = (await downloadArticle(page, click, 'HTML')).toString();
+  assert.match(html, /<figcaption>Le vieux pont\s+The old bridge<\/figcaption>/);
+  assert.match(html, /<img src="data:image\/jpeg;base64,/);
+  assert.match(html, /href="https:\/\/x.com\/riviere\/status\/543"/);
+  assert.doesNotMatch(html, /src="https:|test-only/);
+  await click('Change format');
+  const pdf = await PDFDocument.load(await downloadArticle(page, click, 'PDF'));
+  assert.ok(pdf.getPages().some(p => p.node.Resources().toString().includes('Image-')));
+  await click('Close export');
   await click('Library');
   await page.context().setOffline(true);
   await page.reload();
@@ -1658,6 +1822,181 @@ test('translation handles missing keys, cancellation and malformed replies witho
   await click('Article translation');
   await page.getByRole('dialog').getByRole('button', { name: 'Translate to English' }).waitFor();
   assert.equal((await requests(page)).length, 3);
+  assert.deepEqual(errors, []);
+});
+
+test('replacing a translation keeps the old version until the entire new model result is saved', async (t) => {
+  const app = await reader(t);
+  const { page, view, click, button, errors } = app;
+  await setupTranslation(app);
+  const text = Array.from({ length: 40 }, (_, i) => 'Le soleil se lève sur la rivière. Les bateaux arrivent au village. ' + i);
+  await pasteArticle(app, 'La rivière', text.join('\n\n'));
+  await click('Translate to English');
+  await view.getByText('Saved offline').waitFor();
+  const initial = await requests(page);
+  assert.equal(initial.length, 2);
+  await click('Bilingual');
+  await click('Translation options');
+  const dialog = page.getByRole('dialog', { name: 'Article translation' });
+  const field = dialog.getByLabel('OpenRouter model ID');
+  await field.fill('test/alternate');
+  await page.evaluate(() => { sessionStorage.fail = 'later'; });
+  await click('Replace translation');
+  await dialog.getByRole('alert').filter({ hasText: 'request limit' }).waitFor();
+  await click('Close translation');
+  const title = view.locator('h1');
+  assert.match(await title.innerText(), /La rivière\s+The river/);
+  assert.doesNotMatch(await view.innerText(), /Revised English/);
+  await click('Library');
+  await page.context().setOffline(true);
+  await page.reload();
+  await button('Read La rivière').last().click();
+  await view.getByText('Replacement paused').waitFor();
+  assert.match(await title.innerText(), /La rivière\s+The river/);
+  await click('Article translation');
+  assert.equal(await field.inputValue(), 'test/alternate');
+  await click('Resume replacement');
+  await dialog.getByRole('alert').filter({ hasText: 'Reconnect' }).waitFor();
+  assert.equal((await requests(page)).length, 4);
+  await page.context().setOffline(false);
+  await page.evaluate(() => { delete sessionStorage.fail; });
+  await click('Resume replacement');
+  await dialog.getByText('Saved with test/alternate').waitFor();
+  await click('Close translation');
+  const calls = await requests(page);
+  assert.deepEqual(calls.slice(2).map((call) => call.parts), [initial[0].parts, initial[1].parts, initial[1].parts]);
+  assert.ok(calls.slice(2).every((call) => call.model === 'test/alternate'));
+  assert.match(await title.innerText(), /La rivière\s+Revised English 0/);
+  assert.equal(await button('Bilingual').getAttribute('aria-pressed'), 'true');
+  await click('Translated');
+  assert.equal(await view.locator('[data-paragraph="39"] [data-text]').innerText(), 'Revised English 40');
+  await button('Summary').last().click();
+  await page.getByText('People are walking along the river in the morning.').waitFor();
+  const [summary] = await page.evaluate(() => JSON.parse(sessionStorage.aiRequests));
+  assert.equal(summary.model, initial[0].model);
+  assert.match(summary.messages[0].content, /in English/);
+  await click('Keep reading');
+  await click('Library');
+  await page.context().setOffline(true);
+  await page.reload();
+  await button('Read La rivière').last().click();
+  await title.getByText('Revised English 0').waitFor();
+  await click('Original');
+  assert.equal(await view.locator('[data-paragraph="39"] [data-text]').innerText(), text[39]);
+  assert.equal((await requests(page)).length, 5);
+  assert.deepEqual(errors, []);
+});
+
+test('an interrupted replacement can be paused or discarded without losing the saved translation', async (t) => {
+  const app = await reader(t);
+  const { page, view, click, errors } = app;
+  await setupTranslation(app);
+  const text = Array.from({ length: 37 }, (_, i) => 'Les enfants jouent au bord du fleuve. ' + i);
+  await pasteArticle(app, 'La rivière', text.join('\n\n'));
+  await click('Translate to English');
+  await view.getByText('Saved offline').waitFor();
+  await click('Article translation');
+  const dialog = page.getByRole('dialog', { name: 'Article translation' });
+  await page.evaluate(() => { sessionStorage.fail = 'wait'; });
+  await click('Replace translation');
+  await click('Pause translation');
+  await page.evaluate(() => { sessionStorage.fail = 'incomplete'; });
+  await click('Replace translation');
+  await dialog.getByRole('alert').filter({ hasText: 'incomplete' }).waitFor();
+  await page.evaluate(() => { sessionStorage.fail = 'later'; });
+  await click('Replace translation');
+  await dialog.getByRole('alert').filter({ hasText: 'request limit' }).waitFor();
+  await click('Discard draft');
+  await dialog.getByRole('button', { name: 'Replace translation' }).waitFor();
+  await click('Close translation');
+  assert.equal(await view.locator('h1').innerText(), 'The river');
+  assert.equal(await view.getByRole('alert').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('translate the saved summary alone and continue a separate follow-up chat offline and after a reload', async (t) => {
+  const app = await reader(t);
+  const { page, click, button, errors } = app;
+  await setupTranslation(app);
+  const source = 'La lumière du matin éclaire le village. Les bateaux arrivent au bord de la rivière.';
+  const original = 'Le village se réveille au bord de la rivière.';
+  const translated = 'The village wakes up by the river.';
+  const summary = page.getByRole('dialog', { name: 'Summary' });
+  const otherCalls = () => page.evaluate(() => JSON.parse(sessionStorage.aiRequests));
+  await pasteArticle(app, 'La rivière', source);
+  await button('Summary').last().click();
+  await summary.getByText(original).waitFor();
+  await click('Keep reading');
+  await click('Library');
+  await page.reload();
+  await click('Summary');
+  await summary.getByText(original).waitFor();
+  assert.equal((await requests(page)).length, 0);
+  await page.evaluate(() => { sessionStorage.fail = 'incomplete'; });
+  await click('Translate summary to English');
+  await summary.getByRole('alert').filter({ hasText: 'incomplete' }).waitFor();
+  await summary.getByText('Les bateaux arrivent.').waitFor();
+  await page.evaluate(() => { sessionStorage.fail = 'hold'; });
+  await click('Retry translation');
+  await page.waitForFunction(() => !!window.finishTranslation);
+  await click('Close summary');
+  await button('Summary').last().click();
+  await summary.getByText('Translating…').waitFor();
+  await page.evaluate(() => window.finishTranslation());
+  await summary.getByText(translated).waitFor();
+  await summary.getByText('The boats arrive.').waitFor();
+  const calls = await requests(page);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(Object.values(calls[1].parts), [original, 'Le soleil se lève.', 'Les bateaux arrivent.']);
+  assert.equal((await otherCalls()).length, 1);
+  await summary.getByRole('button', { name: 'Original' }).click();
+  await summary.getByText(original).waitFor();
+  await click('English');
+  await summary.getByText(translated).waitFor();
+  await click('Ask a follow-up');
+  const input = page.getByPlaceholder('Ask about this summary…');
+  await input.fill('Where is the village?');
+  await click('Send question');
+  await button('Open ¶1').waitFor();
+  await click('Close Ask');
+  await summary.getByText(translated).waitFor();
+  await click('Keep reading');
+  await click('Library');
+  await page.context().setOffline(true);
+  await page.reload();
+  await click('Summary');
+  await summary.getByText(translated).waitFor();
+  await click('Ask a follow-up');
+  await page.getByText('Where is the village?').waitFor();
+  await button('Open ¶1').waitFor();
+  assert.equal((await requests(page)).length, 2);
+  assert.equal((await otherCalls()).length, 2);
+  await page.context().setOffline(false);
+  await input.fill('How can we tell?');
+  await input.press('Enter');
+  await button('Open ¶1').nth(1).waitFor();
+  const [, first, followUp] = await otherCalls();
+  assert.ok(first.messages[1].content.includes(translated));
+  assert.ok(first.messages[1].content.includes('The boats arrive.'));
+  assert.ok(first.messages[1].content.includes(source));
+  assert.ok(followUp.messages.some((m) => m.content === 'Where is the village?'));
+  assert.ok(followUp.messages.some((m) => m.content.includes('The village is near the river.')));
+  await click('New chat');
+  await page.getByPlaceholder('Ask about this article…').fill('Unrelated question');
+  await click('Send question');
+  await button('Open ¶1').waitFor();
+  const separate = JSON.stringify((await otherCalls()).at(-1));
+  assert.ok(!separate.includes(translated) && !separate.includes('Where is the village?'));
+  await click('Close Ask');
+  await click('Ask a follow-up');
+  await button('Open ¶1').first().click();
+  assert.equal(await summary.count(), 0);
+  await click('Library');
+  await click('Notebook');
+  await click('Chats');
+  await page.getByText('Summary · La rivière', { exact: true }).click();
+  await page.getByText('How can we tell?').waitFor();
+  await page.getByText(translated).waitFor();
   assert.deepEqual(errors, []);
 });
 

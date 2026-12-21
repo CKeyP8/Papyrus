@@ -55,7 +55,7 @@ export function coverImageCandidates(raw?: string, workerUrl?: string): CoverCan
   return out;
 }
 
-async function fetchImageBlob(url: string, timeoutMs: number): Promise<Blob | null> {
+export async function fetchImageBlob(url: string, timeoutMs: number): Promise<Blob | null> {
   if (timeoutMs <= 0) return null;
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
@@ -78,7 +78,7 @@ async function fetchImageBlob(url: string, timeoutMs: number): Promise<Blob | nu
   }
 }
 
-function decodeImage(
+export function decodeImage(
   url: string,
   timeoutMs: number,
   referrerPolicy: CoverCandidate['referrerPolicy'] = 'no-referrer'

@@ -54,11 +54,16 @@ export interface CommentItem {
   depth?: number;
 }
 
-export interface AiSummary {
+export interface SummaryText {
   tldr: string;
   bullets: string[];
+}
+
+export interface AiSummary extends SummaryText {
   modelUsed: string;
   createdAt: number;
+  english?: SummaryText;
+  showOriginal?: boolean;
 }
 
 /** Spoiler-free recap of a book up to a reading position. */
@@ -84,6 +89,8 @@ export interface ChatThread {
   messages: AiChatMessage[];
   updatedAt: number;
   pinned?: boolean;
+  /** The version of the summary used for the most recent follow-up. */
+  summary?: SummaryText;
 }
 
 export interface PersonalNote {
@@ -100,6 +107,13 @@ export interface TextPosition {
   offset: number;
   /** Vertical distance from the viewport top to the first visible line in scrolling mode. */
   inset?: number;
+}
+
+interface ArticleTranslation {
+  version: 1;
+  parts: string[];
+  model?: string;
+  provider?: AiProviderId;
 }
 
 export interface PapyrusDocument {
@@ -151,7 +165,9 @@ export interface PapyrusDocument {
 
   // Cached AI artifacts
   /** Completed segments, in the order defined by the versioned article translation plan. */
-  englishTranslation?: { version: 1; parts: string[] };
+  englishTranslation?: ArticleTranslation;
+  /** A replacement stays separate until every batch succeeds. */
+  translationDraft?: Required<ArticleTranslation>;
   translationMode?: TranslationMode;
   summary?: AiSummary;
   recap?: AiRecap;

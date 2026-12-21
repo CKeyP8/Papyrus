@@ -1,9 +1,12 @@
-import React, { useEffect, useState } from 'react';
-import { AlignLeft, History, Loader2, Play, X } from 'lucide-react';
-import { generateDocumentSummary, generateRecap, recapKey } from '../core/aiClient';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlignLeft, History, Languages, Loader2, MessageCircleQuestion, Play, X } from 'lucide-react';
+import { generateDocumentSummary, generateRecap, recapKey, type Citation } from '../core/aiClient';
+import { languageOf } from '../core/language';
+import { translateSummary, translationError as describeTranslationError } from '../core/translation';
+import { AiChatSheet } from './AiChatSheet';
 import { usePapyrusStore } from '../core/store';
 import type { ThemePalette } from '../core/themes';
-import type { PapyrusDocument } from '../core/types';
+import type { PapyrusDocument, SummaryText } from '../core/types';
 
 // Reopening a sheet while a request is pending must not start another paid request.
 const pending = new Map<string, Promise<void>>();
@@ -15,13 +18,14 @@ interface RecapSheetProps {
   placeLabel: string;
   onClose: () => void;
   onOpenSettings: () => void;
+  onCite: (citation: Citation) => void;
 }
 
 /**
  * Books and PDFs: a spoiler-free recap up to the reader's position, cached until they read on.
  * Articles: the cached summary of the whole piece.
  */
-export const RecapSheet: React.FC<RecapSheetProps> = ({ doc, theme, placeLabel, onClose, onOpenSettings }) => {
+export const RecapSheet: React.FC<RecapSheetProps> = ({ doc, theme, placeLabel, onClose, onOpenSettings, onCite }) => {
   const { settings, saveRecap, saveSummary } = usePapyrusStore();
   const isArticle = doc.kind === 'article';
   const [attempt, setAttempt] = useState(0);
@@ -29,7 +33,14 @@ export const RecapSheet: React.FC<RecapSheetProps> = ({ doc, theme, placeLabel, 
   const [error, setError] = useState('');
   const [position] = useState(doc);
   const requestKey = doc.id + (isArticle ? ':article' : ':' + recapKey(position));
-  const cached = isArticle ? doc.summary : doc.recap?.upTo === recapKey(position) ? doc.recap : undefined;
+  const summary = isArticle ? doc.summary : undefined;
+  const english = summary?.english && !summary.showOriginal;
+  const cached = isArticle ? (english ? summary.english : summary) : doc.recap?.upTo === recapKey(position) ? doc.recap : undefined;
+  const language = useMemo(() => summary && languageOf([summary.tldr, ...(summary.bullets || [])].join(' ')), [summary]);
+  const [discussion, setDiscussion] = useState<SummaryText>();
+  const [translationAttempt, setTranslationAttempt] = useState(0);
+  const [translating, setTranslating] = useState(false);
+  const [translationError, setTranslationError] = useState('');
   const story = cached && ('story' in cached ? cached.story : cached.tldr);
   const points = cached && ('recent' in cached ? cached.recent : cached.bullets);
   const usable = typeof story === 'string' && !!story.trim() && story !== 'No response received.';
@@ -58,6 +69,44 @@ export const RecapSheet: React.FC<RecapSheetProps> = ({ doc, theme, placeLabel, 
       active = false;
     };
   }, [requestKey, position, attempt, isArticle, saveSummary, saveRecap, settings.ai]);
+
+  useEffect(() => {
+    const key = requestKey + ':english';
+    let request = pending.get(key);
+    if (!summary || summary.english || (!translationAttempt && !request)) return;
+    let active = true;
+    setTranslating(true);
+    setTranslationError('');
+    if (!request) {
+      request = (async () => {
+        if (!navigator.onLine) throw new Error('Connect to translate this summary.');
+        const translated = await translateSummary(summary, settings.ai);
+        await saveSummary(doc.id, { ...summary, english: translated, showOriginal: false });
+      })().finally(() => pending.delete(key));
+      pending.set(key, request);
+    }
+    request.catch((err) => {
+      if (!active) return;
+      const message = err instanceof Error ? err.message : '';
+      setTranslationError(/^(Connect to|Add your|Set a Custom|The model did not|Translation timed out)/.test(message)
+        ? message : describeTranslationError(err));
+    }).finally(() => {
+      if (active) setTranslating(false);
+    });
+    return () => { active = false; };
+  }, [doc.id, summary, requestKey, translationAttempt, saveSummary, settings.ai]);
+
+  if (discussion) {
+    return <AiChatSheet
+      doc={doc}
+      theme={theme}
+      initialChatId={doc.chats?.find((c) => c.summary)?.id ?? null}
+      initialSummary={discussion}
+      onCite={onCite}
+      onClose={() => setDiscussion(undefined)}
+      onOpenSettings={onOpenSettings}
+    />;
+  }
 
   const sheetBg = theme.dark ? '#1C1C1E' : theme.bg;
   const chapters =
@@ -103,6 +152,37 @@ export const RecapSheet: React.FC<RecapSheetProps> = ({ doc, theme, placeLabel, 
           </button>
         </div>
 
+        {usable && summary && (summary.english || language !== 'English') && (
+          <div className="mt-3 text-xs">
+            {summary.english ? (
+              <div role="group" aria-label="Summary language" className="grid grid-cols-2 gap-1 p-1 rounded-xl"
+                style={{ background: theme.surface }}>
+                {['Original', 'English'].map((label, index) => {
+                  const selected = index === 1 ? english : !english;
+                  return <button type="button" key={label} aria-pressed={selected}
+                    className="rounded-lg font-semibold py-2.5"
+                    style={{ background: selected ? theme.card : 'transparent', color: selected ? theme.accent : theme.muted }}
+                    onClick={() => {
+                      setTranslationError('');
+                      if (!selected) void saveSummary(doc.id, { ...summary, showOriginal: index === 0 })
+                        .catch(() => setTranslationError('Could not save the summary language.'));
+                    }}>{label}</button>;
+                })}
+              </div>
+            ) : (
+              <button type="button" disabled={translating} onClick={() => setTranslationAttempt((n) => n + 1)}
+                className="flex items-center gap-1.5 rounded-full font-semibold py-2.5 px-3"
+                style={{ color: theme.accent, background: theme.accentSoft }}>
+                {translating ? <Loader2 size={15} className="animate-spin" /> : <Languages size={15} />}
+                {translating ? 'Translating…' : translationError ? 'Retry translation' : 'Translate summary to English'}
+              </button>
+            )}
+            {translationError && <p role="alert" className="mt-2 leading-relaxed" style={{ color: theme.text }}>
+              {translationError}{' '}
+              <button type="button" className="font-semibold" onClick={onOpenSettings} style={{ color: theme.accent }}>AI settings</button>
+            </p>}
+          </div>
+        )}
         <div className="mt-4 font-display text-[16px] leading-[1.65]" style={{ color: theme.text }}>
           {loading && (
             <div className="flex items-center gap-2 text-[13px] font-ui py-6" style={{ color: theme.muted }}>
@@ -149,6 +229,12 @@ export const RecapSheet: React.FC<RecapSheetProps> = ({ doc, theme, placeLabel, 
           )}
         </div>
 
+        {usable && isArticle && (
+          <button type="button" onClick={() => setDiscussion({ tldr: story, bullets: points ?? [] })}
+            className="mt-3 flex items-center gap-2 py-2 text-[13px] font-semibold" style={{ color: theme.accent }}>
+            <MessageCircleQuestion size={16} /> Ask a follow-up
+          </button>
+        )}
         <button
           type="button"
           onClick={onClose}

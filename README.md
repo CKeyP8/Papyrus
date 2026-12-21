@@ -22,21 +22,37 @@ Use **•••** on a cover to add a title to multiple collections. You can als
 
 Papyrus checks for missing or blank covers when you open the app online or reconnect. For articles saved from a link, you can also tap **Find cover** or use **••• → Refresh cover**. Only the artwork changes. Sites that block downloads may require an internet connection to show their images.
 
-## Read articles in English
+## Choose an AI model
 
 Choose a provider and enter your API key in **Settings → AI Provider**. The default OpenRouter model is **Gemma 4 31B (free)**, `google/gemma-4-31b-it:free`. You can select another model. Provider limits and fees depend on your choice.
+
+Open **OpenRouter → Choose model** to browse **Picks**, **Free** or **Paid**. Search by name or model ID. The picker requests the public OpenRouter catalog without your key or article text and keeps a copy for offline browsing. The prices are USD per million input and output tokens. The available providers, prices and limits can change. **Free Models Router** automatically chooses a free model. **DeepSeek V4 Flash** is a low-cost paid option for translating and summarizing. You can still type a model ID directly.
+
+## Read articles in English
 
 Papyrus estimates the article language on your device. Tap **Translate to English** under the article title. If a short or mixed-language post is misidentified, tap the translation icon in the top bar. Translation sends the title, article text and image captions to the configured AI provider. Long articles use several requests. You can pause and resume at the last saved section.
 
 Choose **Original**, **Translated** or **Bilingual** under the title or from the top bar. Bilingual mode pairs each original paragraph with its English translation. The original article stays intact. Completed translations and your chosen view are saved on this device and work offline. Remote pictures may still require a connection. Community comments, EPUBs and PDFs are outside article translation.
+
+To try another translation, tap **Saved offline** or the language icon in the top bar. Optionally enter another model ID for the selected provider, then tap **Replace translation**. This request uses the original article and leaves your default model unchanged. The saved translation stays readable until every section of the replacement has been saved. You can **Resume replacement** after an interruption or **Discard draft** to keep the saved version.
+
+## Translate a summary and ask follow-up questions
+
+Open **Summary** from Continue Reading or the article reader. If you request a new summary while reading in **Translated** or **Bilingual** mode, Papyrus asks for English. Existing summaries stay available. If the summary is in another language, tap **Translate summary to English** to translate just the saved overview and key points. Switch between **Original** and **English** even while offline.
+
+Tap **Ask a follow-up** to discuss the version you are reading. The AI receives the summary, article context and recent messages in that discussion. Tap a paragraph citation to return to the article. Reopen the discussion from **Summary** or **Notebook → Chats**. New requests use your configured provider and may incur charges.
+
+## Save an article to Files
+
+Select the reading language you want, then tap the share icon in the article’s top bar. Choose **PDF** for a paginated copy or **HTML** for a standalone browser document. After preparation, tap **Save to Files** and choose a folder in the share sheet. If file sharing is unavailable, tap **Download**. On iPhone, look in **Files → Downloads** or use **Share → Save to Files** from the preview.
+
+Export runs locally. It includes the title, author, source link, article body, captions and available pictures. Missing images are reported before saving. Private notes, chats and API keys stay out of the file. Some PDF lines use images to render scripts outside the standard PDF fonts. Choose HTML for selectable text in every language.
 
 ## Use Notebook
 
 **Notes** opens first. Tap **New note** for an independent note or hold a paragraph in the reader and choose **Note**. Open the passage link on an attached note to return to the text. **Highlights** keeps your marked passages, even when you remove an attached note. **Copy Markdown** includes your personal notes and highlights.
 
 **Chats** lets you search conversations across titles. Use **New chat** to start a separate discussion or **•••** to pin, rename or delete one. The reader’s **Ask** button opens chats for the current item. Older conversations stay with their original document. Only the selected conversation’s recent messages are used for follow-ups.
-
-Tap **Summary** from Continue Reading or the article reader. A successful summary is saved locally. If a request fails, check AI settings or tap **Try again**.
 
 ## Resume an EPUB, PDF or article
 
@@ -76,10 +92,10 @@ Paste the resulting `https://papyrus-extractor.<you>.workers.dev` URL into **Pap
 
 ## Test the reader and library
 
-The browser tests use Google Chrome and the optional `playwright-core` package. They serve the production build locally and use isolated browser profiles to check EPUB navigation, covers, offline resume, format switching, favourites and collections.
+The browser tests use Google Chrome and `playwright-core`. They serve the production build locally and use isolated browser profiles to check reading, imports, offline access, model selection, summaries, translations and file exports. The tests simulate AI responses and native file sharing.
 
 ```bash
-npm install --no-save playwright-core
+npm ci
 npm run build
 node --test tests/reader.browser.cjs
 ```

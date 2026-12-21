@@ -19,6 +19,7 @@ import {
   List,
   Loader2,
   Search,
+  Share,
   SlidersHorizontal,
   Sun,
   X
@@ -27,6 +28,7 @@ import { explainPassage, type Citation } from '../core/aiClient';
 import { chapterStart } from '../core/readingPosition';
 import { RecapSheet } from './RecapSheet';
 import { ArticleTranslation } from './ArticleTranslation';
+import { ExportArticle } from './ExportArticle';
 import { planArticle, translatedView } from '../core/translation';
 import { usePapyrusStore } from '../core/store';
 import {
@@ -60,7 +62,7 @@ interface ReaderViewProps {
   doc: PapyrusDocument;
 }
 
-type ReaderSheet = null | 'appearance' | 'toc' | 'search' | 'ai-chat' | 'note' | 'recap' | 'translation';
+type ReaderSheet = null | 'appearance' | 'toc' | 'search' | 'ai-chat' | 'note' | 'recap' | 'translation' | 'export';
 
 /**
  * A picture inside the article. Publishers commonly block hotlinking, so the image
@@ -776,6 +778,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc: source }) => {
         }
       }}
       onSelect={expanded ? () => setActiveSheet(null) : undefined}
+        onOptions={() => setActiveSheet('translation')}
       onSettings={() => {
         capture();
         setLibraryTab('settings');
@@ -853,6 +856,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc: source }) => {
         <div className="flex-1 min-w-0 text-center text-[12px] font-medium truncate" style={{ color: chromeTheme.muted }}>
           {toolbarTitle}
         </div>
+        {isArticle && (
+          <button type="button" aria-label="Export article" onClick={() => setActiveSheet('export')}
+            className="w-9 h-9 rounded-full grid place-items-center shrink-0 cursor-pointer" style={{ color: chromeTheme.text }}>
+            <Share size={17} />
+          </button>
+        )}
         {plan && plan.parts.length > 0 && (
           <button type="button" aria-label="Article translation" onClick={() => setActiveSheet('translation')}
             className="w-9 h-9 rounded-full grid place-items-center shrink-0 cursor-pointer"
@@ -1506,6 +1515,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc: source }) => {
         <RecapSheet
           doc={source}
           theme={chromeTheme}
+          onCite={openCitation}
           placeLabel={placeLabel}
           onClose={() => setActiveSheet(null)}
           onOpenSettings={() => {
@@ -1560,8 +1570,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc: source }) => {
               style={{ background: chromeTheme.dark ? 'rgba(255,255,255,0.24)' : 'rgba(0,0,0,0.18)' }}
             />
 
+            {activeSheet === 'export' && isArticle && (
+              <ExportArticle article={doc} theme={chromeTheme} worker={settings.workerUrl} close={() => setActiveSheet(null)}
+                partial={!!plan && (englishTranslation?.parts.length ?? 0) < plan.parts.length} />
+            )}
             {activeSheet === 'translation' && (
-              <div role="dialog" aria-label="Article translation" className="pb-5">
+              <div role="dialog" aria-label="Article translation" className="pb-5 overflow-y-auto no-scrollbar">
                 <div className="flex items-center justify-between mb-4">
                   <h3 className="font-semibold text-base">Article translation</h3>
                   <button type="button" aria-label="Close translation" className="w-8 h-8 grid place-items-center rounded-full"

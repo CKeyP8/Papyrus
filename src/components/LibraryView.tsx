@@ -20,6 +20,7 @@ import {
   X
 } from 'lucide-react';
 import { AI_PROVIDER_PRESETS } from '../core/aiClient';
+import { ModelPicker } from './ModelPicker';
 import { usePapyrusStore } from '../core/store';
 import { READING_THEMES } from '../core/themes';
 import type { AiProviderId, PlatformSource } from '../core/types';
@@ -773,7 +774,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                       <button
                         key={pid}
                         type="button"
-                        onClick={() => updateAiSettings({ provider: pid, model: p.defaultModel })}
+                        aria-label={p.name}
+                        aria-pressed={active}
+                        onClick={() => !active && updateAiSettings({ provider: pid, model: p.defaultModel })}
                         className="p-2.5 rounded-xl text-left cursor-pointer transition"
                         style={{
                           background: active ? `${accent}18` : bg,
@@ -808,18 +811,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium mb-1" style={{ color: muted }}>
+                    {settings.ai.provider === 'openrouter' && (
+                      <ModelPicker theme={theme} value={settings.ai.model} onChange={model => updateAiSettings({ model })} />
+                    )}
+                    <label htmlFor="ai-model" className="block text-[11px] font-medium mt-2 mb-1" style={{ color: muted }}>
                       Model ID
                     </label>
                     <input
                       type="text"
+                      id="ai-model" autoCapitalize="none" autoCorrect="off" spellCheck={false}
                       value={settings.ai.model}
                       onChange={(e) => updateAiSettings({ model: e.target.value })}
                       placeholder={AI_PROVIDER_PRESETS[settings.ai.provider].defaultModel}
                       className="w-full rounded-xl px-3 py-2 text-xs outline-none font-mono"
                       style={{ background: bg, color: fg, border: `1px solid ${border}` }}
                     />
-                    {AI_PROVIDER_PRESETS[settings.ai.provider].suggestedModels.length > 0 && (
+                    {settings.ai.provider !== 'openrouter' && AI_PROVIDER_PRESETS[settings.ai.provider].suggestedModels.length > 0 && (
                       <div className="flex flex-wrap gap-1 mt-1.5">
                         {AI_PROVIDER_PRESETS[settings.ai.provider].suggestedModels.map((m) => (
                           <button

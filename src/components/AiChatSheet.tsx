@@ -3,7 +3,7 @@ import { ArrowUp, Loader2, MessageCircleQuestion, Settings, History, Plus, Searc
 import { AI_PROVIDER_PRESETS, askDocumentAi, citationLabel, parseCitations, type Citation } from '../core/aiClient';
 import { usePapyrusStore } from '../core/store';
 import type { ThemePalette } from '../core/themes';
-import type { AiChatMessage, PapyrusDocument } from '../core/types';
+import type { AiChatMessage, PapyrusDocument, SummaryText } from '../core/types';
 
 import { ChatList } from './ChatList';
 
@@ -11,6 +11,7 @@ interface AiChatSheetProps {
   doc: PapyrusDocument;
   theme: ThemePalette;
   initialChatId?: string | null;
+  initialSummary?: SummaryText;
   /** Passage the next question is about (Ask from the selection menu). */
   quote?: string;
   onClose: () => void;
@@ -42,6 +43,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   doc,
   theme,
   initialChatId,
+  initialSummary,
   quote,
   onClose,
   onOpenSettings,
@@ -54,6 +56,8 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   const chats = doc.chats ?? [];
   const history = chatId === undefined;
   const chat = chats.find((c) => c.id === chatId);
+  const [selectedSummary, setSelectedSummary] = useState(initialSummary);
+  const summary = selectedSummary ?? chat?.summary;
   const messages = chat?.messages ?? [];
   const [input, setInput] = useState('');
   const [about, setAbout] = useState(quote);
@@ -75,6 +79,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
     setSearch('');
     setError('');
     setAbout(undefined);
+    setSelectedSummary(undefined);
     setChatId(next);
   };
 
@@ -88,7 +93,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
     setLoading(true);
     const userMsg: AiChatMessage = { id: `u-${Date.now()}`, role: 'user', content: asked, createdAt: Date.now() };
     try {
-      const answer = await askDocumentAi(doc, messages, asked, settings.ai);
+      const answer = await askDocumentAi(doc, messages, asked, settings.ai, summary);
       const aiMsg: AiChatMessage = {
         id: `a-${Date.now() + 1}`,
         role: 'assistant',
@@ -96,13 +101,14 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
         createdAt: Date.now()
       };
       const latest = usePapyrusStore.getState().documents.find((d) => d.id === doc.id);
-      const current = latest?.chats?.find((c) => c.id === chatId);
+      const current = latest?.chats?.find((c) => c.id === chatId || (!chatId && summary && c.summary));
       if (!latest || (chat && !current)) return;
       const id = current?.id ?? crypto.randomUUID();
       await saveChat(doc.id, {
         ...current,
         id,
-        title: current?.title ?? q.slice(0, 65),
+        title: current?.title ?? (summary ? 'Summary · ' + doc.title.slice(0, 55) : q.slice(0, 65)),
+        summary,
         updatedAt: Date.now(),
         messages: [...(current?.messages ?? []), userMsg, aiMsg]
       });
@@ -117,8 +123,8 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   };
 
   useEffect(() => {
-    if (quote) inputRef.current?.focus();
-  }, [quote]);
+    if (quote || initialSummary) inputRef.current?.focus();
+  }, [quote, initialSummary]);
 
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
@@ -141,7 +147,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
           <div className="min-w-0">
             <div className="text-[16px] font-semibold flex items-center gap-2" style={{ color: theme.text }}>
               <MessageCircleQuestion size={18} style={{ color: theme.accent }} />
-              <span className="truncate">{history ? 'Chats' : chat?.title || 'Ask'}</span>
+              <span className="truncate">{history ? 'Chats' : chat?.title || (summary ? 'Ask about the summary' : 'Ask')}</span>
             </div>
             <div className="text-[11.5px] truncate mt-0.5" style={{ color: theme.muted }}>
               {scope} · {preset.name}
@@ -160,7 +166,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
                 <History size={17} />
               </button>
             )}
-            {(history || chat) && (
+            {(history || chat || summary) && (
               <button
                 type="button"
                 disabled={loading}
@@ -247,7 +253,16 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
             )}
 
             <div ref={scrollRef} className="flex-1 overflow-y-auto no-scrollbar space-y-3.5 pb-3">
-              {messages.length === 0 && !loading && (
+              {summary && (
+                <div className="rounded-2xl px-4 py-3 text-[14px] leading-relaxed" style={{ background: theme.accentSoft, color: theme.text }}>
+                  <div className="text-xs font-semibold mb-1" style={{ color: theme.accent }}>Summary</div>
+                  <p>{summary.tldr}</p>
+                  {summary.bullets.length > 0 && <ul className="mt-2 list-disc pl-4">
+                    {summary.bullets.map((point, i) => <li key={i}>{point}</li>)}
+                  </ul>}
+                </div>
+              )}
+              {!summary && messages.length === 0 && !loading && (
                 <p className="text-[13px] leading-relaxed pt-2" style={{ color: theme.muted }}>
                   Ask anything about {doc.kind === 'article' ? 'this article' : 'what you have read so far'}. Answers
                   point to the {doc.kind === 'article' ? 'paragraph' : doc.kind === 'pdf' ? 'page' : 'chapter'} they
@@ -320,9 +335,11 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
                 placeholder={
                   about
                     ? 'Ask about this passage…'
-                    : doc.kind === 'article'
-                      ? 'Ask about this article…'
-                      : 'Ask about this book…'
+                    : summary
+                      ? 'Ask about this summary…'
+                      : doc.kind === 'article'
+                        ? 'Ask about this article…'
+                        : 'Ask about this book…'
                 }
                 className="flex-1 bg-transparent py-1.5 text-[14px] outline-none"
                 style={{ color: theme.text }}

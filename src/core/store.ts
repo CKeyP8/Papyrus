@@ -75,7 +75,8 @@ interface PapyrusState {
   setDocumentReadMode: (id: string, readMode: 'paged' | 'scroll') => Promise<void>;
   saveSummary: (id: string, summary: AiSummary) => Promise<void>;
   translationJobs: Record<string, { controller?: AbortController; error?: string }>;
-  translateArticle: (id: string) => Promise<void>;
+  translateArticle: (id: string, replacementModel?: string) => Promise<void>;
+  discardTranslationDraft: (id: string) => Promise<void>;
   setTranslationMode: (id: string, mode: TranslationMode) => Promise<void>;
   saveRecap: (id: string, recap: AiRecap) => Promise<void>;
   /** Something to show as soon as the reader opens, such as the recap. */
@@ -366,16 +367,35 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
     }
   },
 
-  translateArticle: async (id) => {
+  discardTranslationDraft: async (id) => {
+    const doc = get().documents.find((d) => d.id === id);
+    if (!doc?.translationDraft || get().translationJobs[id]?.controller) return;
+    try {
+      await persistDocument({ ...doc, translationDraft: undefined });
+      set((s) => ({ translationJobs: { ...s.translationJobs, [id]: {} } }));
+    } catch {
+      get().showToast('Could not discard the unfinished translation.');
+    }
+  },
+
+  translateArticle: async (id, replacementModel) => {
     const doc = get().documents.find((d) => d.id === id);
     if (doc?.kind !== 'article' || get().translationJobs[id]?.controller) return;
     const { parts } = planArticle(doc.title, doc.chapters);
-    let english = doc.englishTranslation?.parts || [];
+    const draft = doc.translationDraft;
+    const replacing = replacementModel !== undefined || !!draft;
+    let english = (replacing ? draft : doc.englishTranslation)?.parts || [];
     if (english.length >= parts.length) return;
-    const config = get().settings.ai;
+    const { ai } = get().settings;
+    const model = draft?.model || replacementModel?.trim() || ai.model.trim() || AI_PROVIDER_PRESETS[ai.provider].defaultModel;
+    const config = { ...ai, model };
     const controller = new AbortController();
     const setJob = (job: PapyrusState['translationJobs'][string]) =>
       set((s) => ({ translationJobs: { ...s.translationJobs, [id]: job } }));
+    if (draft && draft.provider !== config.provider) {
+      setJob({ error: 'Switch back to ' + AI_PROVIDER_PRESETS[draft.provider].name + ' to resume, or discard this draft.' });
+      return;
+    }
     if (config.provider === 'custom' ? !config.customBaseUrl.trim() : !config.apiKey.trim()) {
       setJob({ error: config.provider === 'custom' ? 'Set your custom endpoint in AI settings.'
         : 'Add your ' + AI_PROVIDER_PRESETS[config.provider].name + ' API key in AI settings.' });
@@ -387,17 +407,25 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
       while (english.length < parts.length && !controller.signal.aborted) {
         if (!navigator.onLine) throw new Error('Offline');
         const timer = window.setTimeout(() => { timedOut = true; controller.abort(); }, 90000);
-        const batch = await translateBatch(parts, english.length, config, controller.signal)
+        const batch = await translateBatch(parts, english.length, config, controller.signal, replacing)
           .finally(() => window.clearTimeout(timer));
         if (controller.signal.aborted) break;
         // Each completed batch is independently readable and resumable after an iOS suspension.
         const first = english.length === 0;
         english = [...english, ...batch];
-        const patch: Partial<PapyrusDocument> = { englishTranslation: { version: 1, parts: english } };
-        if (first) patch.translationMode = 'translated';
+        const translated = { version: 1 as const, parts: english, provider: config.provider, model };
+        // Never mix an unfinished replacement with the version being read.
+        // The last transaction swaps the complete text and removes the draft together.
+        const patch: Partial<PapyrusDocument> = replacing && english.length < parts.length
+          ? { translationDraft: translated }
+          : { englishTranslation: translated, translationDraft: undefined };
+        if (first && !replacing) patch.translationMode = 'translated';
         // Show "Saved offline" only after the IndexedDB transaction commits.
         if (!await storageAdapter.updateDocument(id, patch)) break;
         set((s) => ({ documents: s.documents.map((d) => d.id === id ? { ...d, ...patch } : d) }));
+        if (replacing && english.length === parts.length && get().activeDocId === id) {
+          get().showToast('Translation replaced');
+        }
       }
       setJob({});
     } catch (error) {
@@ -414,10 +442,9 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
   },
 
   saveSummary: async (id, summary) => {
-    const docs = get().documents;
-    const target = docs.find((d) => d.id === id);
-    if (!target) return;
-    await persistDocument({ ...target, summary });
+    if (await storageAdapter.updateDocument(id, { summary })) {
+      set((s) => ({ documents: s.documents.map((d) => d.id === id ? { ...d, summary } : d) }));
+    }
   },
 
   saveChat: async (docId, chat) => {
