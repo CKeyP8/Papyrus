@@ -17,6 +17,7 @@ interface RecapSheetProps {
   /** Where the reader stands, e.g. "page 312". */
   placeLabel: string;
   onClose: () => void;
+  onListen: (english:boolean) => void;
   onOpenSettings: () => void;
   onCite: (citation: Citation) => void;
 }
@@ -25,7 +26,7 @@ interface RecapSheetProps {
  * Books and PDFs: a spoiler-free recap up to the reader's position, cached until they read on.
  * Articles: the cached summary of the whole piece.
  */
-export const RecapSheet: React.FC<RecapSheetProps> = ({ doc, theme, placeLabel, onClose, onOpenSettings, onCite }) => {
+export const RecapSheet: React.FC<RecapSheetProps> = ({ doc, theme, placeLabel, onClose, onListen, onOpenSettings, onCite }) => {
   const { settings, saveRecap, saveSummary } = usePapyrusStore();
   const isArticle = doc.kind === 'article';
   const [attempt, setAttempt] = useState(0);
@@ -230,10 +231,15 @@ export const RecapSheet: React.FC<RecapSheetProps> = ({ doc, theme, placeLabel, 
         </div>
 
         {usable && isArticle && (
+          <div className="mt-3"><button type="button" onClick={()=>onListen(!!english)}
+            className="flex justify-center items-center gap-2 py-3 text-sm font-semibold w-full rounded-xl" style={{background:theme.surface,color:theme.accent}}>
+            <Play size={15}/> Listen to summary
+          </button>
           <button type="button" onClick={() => setDiscussion({ tldr: story, bullets: points ?? [] })}
             className="mt-3 flex items-center gap-2 py-2 text-[13px] font-semibold" style={{ color: theme.accent }}>
             <MessageCircleQuestion size={16} /> Ask a follow-up
           </button>
+          </div>
         )}
         <button
           type="button"

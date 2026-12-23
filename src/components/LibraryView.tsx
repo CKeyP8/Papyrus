@@ -1,4 +1,5 @@
 import { effectiveReadMode } from '../core/readingPosition';
+import { libraryTitle } from '../core/translation';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlignLeft,
@@ -25,6 +26,8 @@ import { usePapyrusStore } from '../core/store';
 import { READING_THEMES } from '../core/themes';
 import type { AiProviderId, PlatformSource } from '../core/types';
 import { speechEngine } from '../platform/speech';
+import { VoiceOptions, AudioStorage } from './VoiceOptions';
+import './narration.css';
 import { PLATFORM_META, PlatformGlyph, SmartBookCover } from './PlatformLogo';
 
 import { useShelves } from '../core/shelves';
@@ -113,6 +116,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
       if (!q) return true;
       return (
         d.title.toLowerCase().includes(q) ||
+        libraryTitle(d).toLowerCase().includes(q) ||
         d.author.toLowerCase().includes(q) ||
         d.platform.toLowerCase().includes(q)
       );
@@ -307,7 +311,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                           Continue Reading
                         </div>
                         <div className="font-display font-semibold text-[18px] leading-snug mt-0.5 line-clamp-2" style={{ color: fg }}>
-                          {recentDoc.title}
+                          {libraryTitle(recentDoc)}
                         </div>
                         <div className="text-xs truncate mt-0.5" style={{ color: muted }}>
                           {recentDoc.author}
@@ -868,9 +872,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
               >
                 <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: fg }}>
                   <Volume2 size={15} style={{ color: accent }} />
-                  <span>Audio Read-Aloud (iOS Native Voices)</span>
+                  <span>Listen &amp; offline audio</span>
                 </div>
-                <select
+                <VoiceOptions />
+                {(!settings.narrator || settings.narrator === 'device') && <select
                   value={settings.preferredVoiceURI}
                   onChange={(e) => updateSettings({ preferredVoiceURI: e.target.value })}
                   className="w-full rounded-xl px-3 py-2 text-xs outline-none"
@@ -882,12 +887,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
                       {v.name} ({v.lang})
                     </option>
                   ))}
-                </select>
-                <p className="text-[11px] leading-relaxed" style={{ color: muted }}>
-                  <strong style={{ color: fg }}>Free iPhone 13 Voice Upgrade:</strong> Open iPhone{' '}
-                  <em>Settings → Accessibility → Read &amp; Speak → Voices → English</em> and download{' '}
-                  <strong>Ava</strong> or <strong>Zoe (Enhanced/Premium)</strong> for free.
-                </p>
+                </select>}
+                <AudioStorage />
               </div>
 
               {/* Optional $0 Cloudflare Worker + iPhone Share Shortcut */}
@@ -976,7 +977,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenAdd }) => {
           type="button"
           disabled={!recentDoc}
           onClick={() => recentDoc && openDocument(recentDoc.id)}
-          title={recentDoc ? `Resume ${recentDoc.title}` : 'No items to read yet'}
+          title={recentDoc ? `Resume ${libraryTitle(recentDoc)}` : 'No items to read yet'}
           className="px-3.5 sm:px-4 py-2 rounded-full text-[12.5px] font-semibold transition whitespace-nowrap disabled:opacity-40 disabled:cursor-default cursor-pointer"
           style={{ color: recentDoc ? fg : muted }}
         >

@@ -1,6 +1,6 @@
 import { languageOf } from './language';
 import { callLlm } from './aiClient';
-import type { AiConfig, ChapterContent, SummaryText, TranslationMode } from './types';
+import type { AiConfig, ChapterContent, PapyrusDocument, SummaryText, TranslationMode } from './types';
 
 // Split long paragraphs at sentence or word boundaries where possible. Count
 // code points so even unspaced scripts and emoji survive a hard split.
@@ -21,12 +21,24 @@ function splitText(input: string) {
   return parts;
 }
 
+function translatable(text: string) {
+  return /\p{L}/u.test(text) && !/^https?:\/\/\S+$/i.test(text);
+}
+
+/** The title always comes first in the translation plan. Never render a body segment in its place. */
+export function libraryTitle(doc: PapyrusDocument) {
+  const { title, englishTranslation } = doc;
+  if (doc.kind !== 'article' || !englishTranslation || !translatable(title)) return title;
+  const length = splitText(title).length;
+  return englishTranslation.parts.length >= length ? englishTranslation.parts.slice(0, length).join(' ') || title : title;
+}
+
 /** Version 1. Source text is immutable, so the same plan also locates cached segments after reload. */
 export function planArticle(title: string, chapters: ChapterContent[]) {
   const ranges = new Map<string, [number, number]>();
   const parts: string[] = [];
   function add(text: string) {
-    if (ranges.has(text) || !/\p{L}/u.test(text) || /^https?:\/\/\S+$/i.test(text)) return;
+    if (ranges.has(text) || !translatable(text)) return;
     const start = parts.length;
     parts.push(...splitText(text));
     ranges.set(text, [start, parts.length]);

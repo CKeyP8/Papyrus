@@ -12,7 +12,19 @@ A calm, offline-first personal iOS reader (PWA) for **EPUB books**, **PDF docume
 - **Apple Books-Style EPUB & Article Reader:** 4 iOS reading themes (*Paper, Sepia, Quiet, Midnight OLED*), 4 typefaces, dynamic font size/spacing/margins, Pages and Long scroll modes, highlights (4 colors) + Markdown-exportable Notebook, bookmarks, and in-document search.
 - **PDFKit-Inspired PDF Reader:** HiDPI PDF.js canvas rendering, Pages & Long scroll, Zoom (with double-tap), **Auto-Crop Margins**, 4 PDF color filters (*Original, Sepia, Smart Dark, OLED*), page list/outline, and full-text search.
 - **Multi-Provider AI (BYOK):** Switch anytime between **OpenRouter**, **Google Gemini** (free tier), **Groq** (free tier), **OpenAI**, **Anthropic**, or any **Custom OpenAI-compatible URL** for one-tap TL;DR summaries, *"Explain"* on any tapped passage, and interactive Q&A.
-- **Audio Read-Aloud:** Starts with free built-in **iOS Native Voices** (prefers Apple Enhanced/Premium voices + Screen Wake Lock), architected cleanly behind `src/platform/speech.ts` for future on-device neural voices (Kokoro-82M) and easy Expo migration.
+- **Read aloud** with system voices, OpenRouter or a downloadable Kokoro voice pack. Save individual recordings to Files.
+
+## Listen on iPhone
+
+Tap the headphones in the reader or open **Settings → Listen & offline audio**. System speech is the default. Papyrus detects English, French and Mandarin and lets you override the language or preview a voice. The speech engine is independent of the model that translates and summarizes text.
+
+- **Kokoro · OpenRouter** uses your OpenRouter key. You can also try Fish Audio or Voxtral. A preview sends a short example. Generating narration sends the selected text to OpenRouter and its provider. The displayed price is an estimate at the base rate. Providers, availability, rates and free quotas can change.
+- **Kokoro · On this device** downloads the model and voices from Hugging Face and runtime files from Papyrus. Allow about 120 MB plus space for recordings. After installation you can generate speech offline. This option is experimental on mobile. Try a short sample first. Speed, battery use and memory limits vary by device. See [voice software notices and source](public/audio-licenses/index.txt).
+- **Original**, **English translation** and saved summaries can be narrated separately. Open **Summary → Listen to summary** to hear the displayed summary. In a book you can select a chapter or continue through the end.
+
+For the lock screen, select an AI voice, tap **Download audio**, keep Papyrus open while it prepares the track and tap **Play** once the full recording is ready. Completed recordings are single MP3s. **Listen now** starts with a partial recording while the rest is prepared. Switching to the full track avoids relying on background generation. iOS may suspend the web app, including timers. If playback is interrupted, use **Save MP3 to Files** and play it from Files or another audio app.
+
+Saved sections survive interruptions. Select the same source, chapter range and voice to resume. Changing translation text or voice creates a separate track. Delete recordings in **Saved recordings** or **Settings** to free space or regenerate them. Browser storage can be cleared by the OS, so export recordings you want to keep. Deleting a library item also removes its recordings from Papyrus.
 
 ## Organise your library
 
@@ -29,6 +41,8 @@ Choose a provider and enter your API key in **Settings → AI Provider**. The de
 Open **OpenRouter → Choose model** to browse **Picks**, **Free** or **Paid**. Search by name or model ID. The picker requests the public OpenRouter catalog without your key or article text and keeps a copy for offline browsing. The prices are USD per million input and output tokens. The available providers, prices and limits can change. **Free Models Router** automatically chooses a free model. **DeepSeek V4 Flash** is a low-cost paid option for translating and summarizing. You can still type a model ID directly.
 
 ## Read articles in English
+
+Once translated, the article’s English title appears in the library and collections. Search works with either title, including when the reader is set to the original language.
 
 Papyrus estimates the article language on your device. Tap **Translate to English** under the article title. If a short or mixed-language post is misidentified, tap the translation icon in the top bar. Translation sends the title, article text and image captions to the configured AI provider. Long articles use several requests. You can pause and resume at the last saved section.
 

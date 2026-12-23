@@ -2,6 +2,7 @@ import { restoreShelves, useShelves } from './shelves';
 import { coverFields, prepareCover } from '../platform/cover';
 import { create } from 'zustand';
 import { storageAdapter } from '../platform/storage';
+import { removeRecordings } from '../platform/audioStorage';
 import { AI_PROVIDER_PRESETS } from './aiClient';
 import { planArticle, translateBatch, translationError } from './translation';
 import type {
@@ -287,6 +288,7 @@ export const usePapyrusStore = create<PapyrusState>((set, get) => ({
   deleteDocument: async (id) => {
     get().translationJobs[id]?.controller?.abort();
     await storageAdapter.deleteDocument(id);
+    await removeRecordings(id).catch(() => get().showToast('Remove saved audio in Settings.'));
     useShelves.getState().forget(id);
     const { highlights, bookmarks, documents, activeDocId, libraryFilter } = get();
     const remainingDocs = documents.filter((d) => d.id !== id);

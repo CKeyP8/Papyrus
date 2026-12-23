@@ -10,15 +10,19 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@breezystack/lamejs": "1.2.7",
     "@fontsource-variable/geist": "5.3.0",
     "@fontsource-variable/newsreader": "5.3.0",
     "@mozilla/readability": "^0.5.0",
+    "espeak-phonemizer": "0.2.0",
     "franc-min": "6.2.0",
     "idb": "^8.0.2",
     "jszip": "^3.10.1",
     "lucide-react": "^0.469.0",
+    "onnxruntime-web": "1.22.0",
     "pdf-lib": "1.17.1",
     "pdfjs-dist": "^4.10.38",
+    "pinyin-pro": "3.27.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "zustand": "^5.0.3"

@@ -54,6 +54,9 @@ import { useTextReader } from './useTextReader';
 import { speechEngine } from '../platform/speech';
 import { AiChatSheet } from './AiChatSheet';
 import { AudioMiniPlayer } from './AudioMiniPlayer';
+import { Narration } from './Narration';
+import type { Language, Reading, Source } from '../core/narration';
+import type { Cue } from '../platform/audioStorage';
 import { PdfCanvasView } from './PdfCanvasView';
 import { PLATFORM_META, PlatformGlyph, useResilientImage } from './PlatformLogo';
 import { coverImageCandidates } from '../platform/cover';
@@ -62,7 +65,7 @@ interface ReaderViewProps {
   doc: PapyrusDocument;
 }
 
-type ReaderSheet = null | 'appearance' | 'toc' | 'search' | 'ai-chat' | 'note' | 'recap' | 'translation' | 'export';
+type ReaderSheet = null | 'listen' | 'appearance' | 'toc' | 'search' | 'ai-chat' | 'note' | 'recap' | 'translation' | 'export';
 
 /**
  * A picture inside the article. Publishers commonly block hotlinking, so the image
@@ -189,6 +192,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc: source }) => {
   const [audioOpen, setAudioOpen] = useState(false);
   const [audioPlaying, setAudioPlaying] = useState(false);
   const [speakingIdx, setSpeakingIdx] = useState(0);
+  const [speechCount,setSpeechCount] = useState(0);
+  const [spot,setSpot] = useState<Cue>();
+  const [listen,setListen] = useState(false);
+  const [requested,setRequested] = useState<Source>();
+  const [activeVoiceLabel,setActiveVoiceLabel] = useState('System voice');
 
   const {
     viewport,
@@ -279,14 +287,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc: source }) => {
     void setDocumentReadMode(doc.id, mode);
   };
 
-  // Flat list of speakable texts for Audio Read-Aloud
-  const speakableParagraphs = useMemo(() => {
-    if (isPdf) {
-      const pageCh = doc.chapters[doc.currentPage] || doc.chapters[0];
-      return (pageCh?.paragraphs || []).map((p) => p.text).filter(Boolean);
-    }
-    return (chapter?.paragraphs || []).map((p) => p.text).filter(Boolean);
-  }, [doc.currentPage, doc.chapters, chapter, isPdf]);
 
   // Stop speech and pending long-press timers when leaving reader
   useEffect(() => {
@@ -453,37 +453,39 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc: source }) => {
       ? `page ${bookPage + 1}`
       : `${doc.progressPct}%`;
 
+  const followAudio = (cue?:Cue) => {
+    setSpot(cue);
+    if (!cue || cue.chapter < 0) return;
+    if (isPdf) {
+      if (doc.currentPage !== cue.chapter) showPdfPage(cue.chapter);
+    } else navigate(cue.chapter, { paragraph:cue.paragraph, offset:0 });
+  };
   const handleToggleAudio = () => {
     if (audioOpen) {
       speechEngine.stop();
       setAudioOpen(false);
-      setAudioPlaying(false);
-      return;
+      setSpot(undefined);
     }
-    if (speakableParagraphs.length === 0) {
-      showToast('No readable text found on this page');
-      return;
-    }
+    setRequested(undefined);
+    setListen(true);
+    setActiveSheet('listen');
+  };
+  const startSystem = (read:Reading, language:Language) => {
+    if (!window.speechSynthesis) return showToast('System speech is unavailable here.');
+    setListen(false);
+    setActiveSheet(null);
     setAudioOpen(true);
-    const paragraphs = chapter.paragraphs.filter((p) => p.text);
-    speechEngine.start(
-      speakableParagraphs,
-      isPdf ? 0 : Math.max(0, paragraphs.indexOf(chapter.paragraphs[doc.position?.paragraph ?? 0])),
-      settings.speechRate,
-      settings.preferredVoiceURI,
-      {
-        onParagraphChange: (idx) => {
-          const paragraph = chapter.paragraphs.indexOf(paragraphs[idx]);
-          setSpeakingIdx(idx);
-          if (!isPdf && paragraph >= 0) navigate(chapterIdx, { paragraph, offset: 0 });
-        },
-        onStateChange: (playing) => setAudioPlaying(playing),
-        onFinish: () => {
-          setAudioPlaying(false);
-          showToast('Finished reading section aloud');
-        }
-      }
-    );
+    setSpeechCount(read.passages.length);
+    const idx = read.passages.findIndex(p=>p.chapter===chapterIdx && p.paragraph===(doc.position?.paragraph ?? 0));
+    setActiveVoiceLabel(speechEngine.pickBestVoice(language,settings.preferredVoiceURI)?.name || 'System voice');
+    speechEngine.start(read.passages.map(p=>p.text),isPdf ? 0 : Math.max(0,idx),settings.speechRate,settings.preferredVoiceURI,{
+      onParagraphChange: index => {
+        setSpeakingIdx(index);
+        followAudio({...read.passages[index],start:0});
+      },
+      onStateChange: playing => { setAudioPlaying(playing); if (!playing) setSpot(undefined); },
+      onFinish: () => { setAudioOpen(false); showToast('Finished reading section aloud'); }
+    },language);
   };
 
   const handleApplyHighlight = async (color: HighlightColor) => {
@@ -546,11 +548,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc: source }) => {
     return results.slice(0, 50);
   }, [doc.chapters, searchQuery, isPdf]);
 
-  const activeVoiceLabel = useMemo(() => {
-    const all = speechEngine.getAvailableVoices();
-    const match = all.find((v) => v.voiceURI === settings.preferredVoiceURI) || all[0];
-    return match ? match.name : 'iOS Native Voice';
-  }, [settings.preferredVoiceURI, audioOpen]);
 
   const dimOpacity = (100 - settings.brightness) / 145;
   const meta = PLATFORM_META[doc.platform];
@@ -564,8 +561,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc: source }) => {
     if (!isArticle && idx === 0 && p.isHeading && p.text === doc.chapters[chIdx].title) return null;
     const hl = highlightsByParagraph.get(p.id);
     const isSelected = selectedPara?.paraId === p.id;
-    const isSpeaking =
-      audioOpen && audioPlaying && chapterIdx === chIdx && speakableParagraphs[speakingIdx] === p.text;
+    const isSpeaking = spot?.chapter === chIdx && spot.paragraph === idx;
 
     if (p.imageUrl) {
       return (
@@ -742,6 +738,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc: source }) => {
     audioOpen,
     audioPlaying,
     speakingIdx,
+    spot,
     paged,
     audioPlaying ? chapterIdx : null
   ];
@@ -1268,7 +1265,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc: source }) => {
           playing={audioPlaying}
           rate={settings.speechRate}
           currentParagraph={speakingIdx}
-          totalParagraphs={speakableParagraphs.length}
+          totalParagraphs={speechCount}
           voiceLabel={activeVoiceLabel}
           onTogglePlay={() => speechEngine.togglePause()}
           onStep={(d) => speechEngine.jumpTo(speakingIdx + d)}
@@ -1415,7 +1412,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc: source }) => {
               setAskQuote(undefined);
               setActiveSheet('ai-chat');
             })}
-            {toolButton(<Headphones size={18} />, 'Listen (iOS Voices)', handleToggleAudio, audioOpen)}
+            {toolButton(<Headphones size={18} />, 'Listen options', handleToggleAudio, audioOpen)}
             <span className="w-px h-5 mx-1" style={{ background: chromeTheme.border }} />
             <button
               type="button"
@@ -1511,8 +1508,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc: source }) => {
         </div>
       )}
 
+      {listen && <Narration key={source.id} doc={source} theme={chromeTheme} chapter={isPdf ? doc.currentPage : chapterIdx}
+        translated={!!plan && !!englishTranslation && englishTranslation.parts.length === plan.parts.length}
+        open={activeSheet === 'listen'} show={visible=>{setRequested(undefined);setActiveSheet(visible?'listen':null);}}
+        follow={followAudio} startSystem={startSystem} requested={requested} />}
       {activeSheet === 'recap' && (
         <RecapSheet
+          onListen={english=>{handleToggleAudio();setRequested(english?'summary-en':'summary');}}
           doc={source}
           theme={chromeTheme}
           onCite={openCitation}
@@ -1550,7 +1552,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ doc: source }) => {
         />
       )}
 
-      {activeSheet && activeSheet !== 'ai-chat' && activeSheet !== 'recap' && (
+      {activeSheet && activeSheet !== 'ai-chat' && activeSheet !== 'recap' && activeSheet !== 'listen' && (
         <div
           onClick={() => setActiveSheet(null)}
           className="fixed inset-0 z-50 flex flex-col justify-end"

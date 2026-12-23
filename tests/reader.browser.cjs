@@ -1745,7 +1745,7 @@ test('article translation detects French locally and keeps the original, caption
   await click('Library');
   await page.context().setOffline(true);
   await page.reload();
-  await button('Read La rivière').last().click();
+  await button('Read The river').last().click();
   await view.getByText('Saved offline').waitFor();
   assert.equal(await button('Bilingual').getAttribute('aria-pressed'), 'true');
   await click('Translated');
@@ -1770,7 +1770,7 @@ test('translation resumes after a rate limit, keeps long paragraphs and switches
   assert.equal((await requests(page)).length, 2);
   await click('Library');
   await page.reload();
-  await button('Read Madrid').last().click();
+  await button('Read English 0 Madrid').last().click();
   await click('Resume translation');
   await view.getByText('Saved offline').waitFor();
   const calls = await requests(page);
@@ -1850,7 +1850,7 @@ test('replacing a translation keeps the old version until the entire new model r
   await click('Library');
   await page.context().setOffline(true);
   await page.reload();
-  await button('Read La rivière').last().click();
+  await button('Read The river').last().click();
   await view.getByText('Replacement paused').waitFor();
   assert.match(await title.innerText(), /La rivière\s+The river/);
   await click('Article translation');
@@ -1879,7 +1879,7 @@ test('replacing a translation keeps the old version until the entire new model r
   await click('Library');
   await page.context().setOffline(true);
   await page.reload();
-  await button('Read La rivière').last().click();
+  await button('Read Revised English 0').last().click();
   await title.getByText('Revised English 0').waitFor();
   await click('Original');
   assert.equal(await view.locator('[data-paragraph="39"] [data-text]').innerText(), text[39]);
@@ -2105,5 +2105,216 @@ test('summary retry and cache, independent notes, highlights and threads survive
   await page.getByText('No matching chats.').waitFor();
   await page.getByPlaceholder('Search chats and messages').fill('');
   await page.getByText('Earlier question', { exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+async function mockSpeech(page) {
+  const { Mp3Encoder } = await import('@breezystack/lamejs');
+  const encoder = new Mp3Encoder(1, 24000, 64);
+  const pcm = Int16Array.from({ length: 48000 }, (_, i) => Math.sin(i / 25) * 500);
+  const bytes = Buffer.concat([Buffer.from(encoder.encodeBuffer(pcm)), Buffer.from(encoder.flush())]);
+  await page.addInitScript((base64) => {
+    const original = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      if (String(input) !== 'https://openrouter.ai/api/v1/audio/speech') return original(input, options);
+      if (options.headers.Authorization !== 'Bearer test-only') return new Response('', { status: 401 });
+      const list = JSON.parse(sessionStorage.speech || '[]');
+      list.push(JSON.parse(options.body));
+      sessionStorage.speech = JSON.stringify(list);
+      if (list.length === 2 && sessionStorage.interrupt) return new Response('rate limited', { status: 429 });
+      if (sessionStorage.badAudio) return new Response('not an MP3');
+      return new Response(
+        Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)),
+        { headers: { 'Content-Type': 'audio/mpeg' } }
+      );
+    };
+  }, bytes.toString('base64'));
+}
+test('narration separates original and translated text, resumes interrupted downloads and plays continuous offline MP3', async (t) => {
+  const app = await reader(t);
+  const { page, click, view, button, errors } = app;
+  await mockSpeech(page);
+  await setupTranslation(app);
+  const french = [
+    'Le soleil se lève sur la rivière et les oiseaux chantent dans les arbres.',
+    'Les enfants regardent les bateaux passer sous le pont.'
+  ];
+  await pasteArticle(app, 'La rivière', french.join('\n\n'));
+  await click('Translate to English');
+  await view.getByText('Saved offline').waitFor();
+  await click('Bilingual');
+  await click('Listen');
+  const dialog = page.getByRole('dialog', { name: 'Listen' });
+  const calls = () => page.evaluate(() => JSON.parse(sessionStorage.speech));
+  await dialog.getByLabel('Narration engine').selectOption('kokoro');
+  assert.equal(await dialog.getByLabel('Voice language').inputValue(), 'fr');
+  await page.evaluate(() => {
+    sessionStorage.interrupt = 'yes';
+  });
+  await click('Download audio');
+  await dialog.getByText(/rate limit reached/).waitFor();
+  await click('Resume download');
+  await button('Save MP3 to Files').waitFor();
+  const original = await calls();
+  assert.deepEqual(
+    original.map((o) => o.input),
+    [french[0], french[1], french[1]]
+  );
+  assert.ok(
+    original.every(
+      (o) => o.voice === 'ff_siwis' && o.model === 'hexgrad/kokoro-82m' && o.response_format === 'mp3'
+    )
+  );
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'canShare', { value: () => true });
+    Object.defineProperty(navigator, 'share', {
+      value: async ({ files }) => {
+        window.saved = files[0];
+      }
+    });
+  });
+  await click('Save MP3 to Files');
+  await page.waitForFunction(() => window.saved?.size > 30000);
+  assert.match(await page.evaluate(() => window.saved.name), /\.mp3$/);
+  await dialog.getByLabel('Audio source').selectOption('translated');
+  assert.equal(await dialog.getByLabel('Voice language').inputValue(), 'en');
+  await click('Download audio');
+  await button('Save MP3 to Files').waitFor();
+  assert.deepEqual(
+    (await calls()).slice(3).map((o) => o.input),
+    [
+      'The sun rises over the river and the birds sing in the trees.',
+      'The children watch the boats pass under the bridge.'
+    ]
+  );
+  await click('Minimize');
+  await click('Close audio');
+  await click('Library');
+  await page.context().setOffline(true);
+  await page.reload();
+  await button('Read The river').last().click();
+  await click('Listen');
+  await page.evaluate(() => {
+    const media = navigator.mediaSession;
+    if (!media) return;
+    window.remoteActions = {};
+    const register = media.setActionHandler.bind(media);
+    media.setActionHandler = (name, fn) => {
+      window.remoteActions[name] = fn;
+      register(name, fn);
+    };
+  });
+  await click('Play full recording');
+  const audio = page.locator('audio[aria-label="Papyrus recording"]');
+  await page.waitForFunction(
+    () => document.querySelector('audio')?.currentTime > 0.05 || document.querySelector('audio')?.error
+  );
+  if (
+    useWebkit &&
+    process.platform === 'win32' &&
+    (await audio.evaluate((a) => a.error?.code === 4 && !window.AudioContext))
+  ) {
+    // Playwright's Windows WebKit port reports MP3 support but lacks a decoder.
+    // Verify the complete joined file and the Files fallback independently.
+    t.diagnostic('Windows WebKit has no MP3 decoder. Checking offline bytes and export instead.');
+    assert.ok(await audio.evaluate(async (a) => (await (await fetch(a.src)).blob()).size > 30000));
+    await dialog.getByText(/Playback failed/).waitFor();
+    assert.equal((await calls()).length, 5);
+    assert.deepEqual(errors, []);
+    return;
+  }
+  assert.ok(await audio.evaluate((a) => a.duration > 4 && a.duration < 5 && a.src.startsWith('blob:')));
+  await click('Pause audio');
+  await dialog.getByLabel('Playback speed').selectOption('1.5');
+  await page.waitForFunction(() => document.querySelector('audio')?.playbackRate === 1.5);
+  if (await page.evaluate(() => !!window.remoteActions)) {
+    assert.equal(await page.evaluate(() => navigator.mediaSession.metadata.title), 'La rivière');
+    await page.evaluate(() => window.remoteActions.seekto({ seekTime: 1.25 }));
+    await page.waitForFunction(() => Math.abs(document.querySelector('audio').currentTime - 1.25) < 0.1);
+    await click('Stop audio');
+    await click('Play full recording');
+    await page.waitForFunction(() => document.querySelector('audio').currentTime >= 1.2);
+    await page.evaluate(() => window.remoteActions.pause());
+    await button('Play audio').waitFor();
+    assert.ok(await audio.evaluate((a) => a.currentTime >= 1.2 && a.currentTime < 3));
+  }
+  assert.equal((await calls()).length, 5);
+  assert.deepEqual(errors, []);
+});
+test('summary narration sends only the selected summary and keeps per-language voices', async (t) => {
+  const app = await reader(t);
+  const { page, click, button, errors } = app;
+  await mockSpeech(page);
+  await setupTranslation(app);
+  await pasteArticle(app, 'La rivière', 'Les enfants regardent les bateaux passer sous le pont.');
+  await button('Summary').last().click();
+  await click('Translate summary to English');
+  await page.getByText('The boats arrive.').waitFor();
+  await click('Listen to summary');
+  const source = page.getByLabel('Audio source');
+  assert.equal(await source.inputValue(), 'summary-en');
+  await page.getByLabel('Narration engine').selectOption('kokoro');
+  await page.getByLabel('Narration voice').selectOption('bf_emma');
+  await click('Download audio');
+  await button('Save MP3 to Files').waitFor();
+  const request = await page.evaluate(() => JSON.parse(sessionStorage.speech)[0]);
+  assert.equal(request.voice, 'bf_emma');
+  assert.equal(request.input, 'The village wakes up by the river.\nThe sun rises.\nThe boats arrive.');
+  await source.selectOption('summary');
+  assert.equal(await page.getByLabel('Narration voice').inputValue(), 'ff_siwis');
+  await source.selectOption('summary-en');
+  assert.equal(await page.getByLabel('Narration voice').inputValue(), 'bf_emma');
+  assert.deepEqual(errors, []);
+});
+test('book narration saves a selected chapter and can delete it without touching the book', async (t) => {
+  const app = await reader(t);
+  const { page, click, button, upload, errors } = app;
+  await mockSpeech(page);
+  await setupTranslation(app);
+  await upload(await sampleBook());
+  await click('Listen options');
+  await page.getByLabel('Start reading at').selectOption('1');
+  await page.getByLabel('Narration engine').selectOption('kokoro');
+  await click('Download audio');
+  await button('Save MP3 to Files').waitFor();
+  const text = await page.evaluate(() =>
+    JSON.parse(sessionStorage.speech)
+      .map((o) => o.input)
+      .join(' ')
+  );
+  assert.match(text, /lighthouse/);
+  assert.doesNotMatch(text, /Passage/);
+  await page.getByText(/Saved recordings/).click();
+  page.once('dialog', (d) => d.accept());
+  await page.getByRole('dialog', { name: 'Listen' }).getByRole('button', { name: 'Delete' }).click();
+  await button('Download audio').waitFor();
+  await click('Done');
+  await click('Library');
+  await button('Read The Far Shore').last().waitFor();
+  assert.deepEqual(errors, []);
+});
+test('Mandarin narration detects Chinese and rejects invalid audio without caching it', async (t) => {
+  const app = await reader(t);
+  const { page, click, button, errors } = app;
+  await mockSpeech(page);
+  await setupTranslation(app);
+  await pasteArticle(app, '春天', '今天的天气真不错，我们一起去公园散步吧。');
+  await click('Listen options');
+  await page.getByLabel('Narration engine').selectOption('kokoro');
+  assert.equal(await page.getByLabel('Voice language').inputValue(), 'zh');
+  await page.evaluate(() => {
+    sessionStorage.badAudio = 'yes';
+  });
+  await click('Download audio');
+  await page.getByText(/invalid MP3/).waitFor();
+  assert.equal(await button('Save MP3 to Files').count(), 0);
+  assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.speech)[0].voice), 'zf_xiaobei');
+  await page.evaluate(() => {
+    delete sessionStorage.badAudio;
+  });
+  await click('Listen now');
+  await button('Save MP3 to Files').waitFor();
+  await click('Minimize');
+  await click('Close audio');
   assert.deepEqual(errors, []);
 });

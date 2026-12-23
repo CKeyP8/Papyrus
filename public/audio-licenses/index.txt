@@ -1,0 +1,28 @@
+Papyrus offline narration
+
+Papyrus runs Kokoro in a dedicated worker. For the worker source and build instructions, see
+https://github.com/CKeyP8/Papyrus/blob/main/src/platform/kokoro.worker.ts
+https://github.com/CKeyP8/Papyrus/blob/main/README.md
+
+Kokoro v1.0 by hexgrad, tokenizer vocabulary, quantized model and voices
+Apache License 2.0 (Kokoro.txt)
+https://huggingface.co/hexgrad/Kokoro-82M
+https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/tree/1939ad2a8e416c0acfeecc08a694d14ef25f2231
+
+ONNX Runtime Web 1.22.0 by Microsoft
+MIT (onnxruntime.txt)
+https://github.com/microsoft/onnxruntime/tree/v1.22.0
+
+eSpeak NG and espeak-phonemizer 0.2.0
+GPL v3 (GPL-3.0.txt and espeak-notices.txt)
+https://github.com/bernardoviotti/espeak-phonemizer/tree/e50f86a118c2d3bf7a406f28101d6118709ef391
+https://github.com/espeak-ng/espeak-ng/tree/724808c
+
+pinyin-pro 3.27.0
+MIT (pinyin-pro.txt)
+https://github.com/zh-lx/pinyin-pro
+
+Audio encoded with LAME via @breezystack/lamejs 1.2.7
+LGPL (lame.txt and LGPL-2.1.txt)
+https://lame.sourceforge.io/
+https://github.com/breezystack/lamejs

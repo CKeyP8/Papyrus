@@ -16,6 +16,7 @@ import {
   X
 } from 'lucide-react';
 import { usePapyrusStore } from '../core/store';
+import { libraryTitle } from '../core/translation';
 import { useShelves, toggle, type Collection } from '../core/shelves';
 import type { PapyrusDocument } from '../core/types';
 import { SmartBookCover } from './PlatformLogo';
@@ -115,6 +116,7 @@ export function ShelfItem({ doc, wide = false }: { doc: PapyrusDocument; wide?: 
   const { favourites, toggleFavourite, open } = useShelves();
   const loved = favourites.includes(doc.id);
   const isArticle = doc.kind === 'article';
+  const title = libraryTitle(doc);
   const meta = isArticle
     ? [doc.author, doc.chapters[0]?.readTime, savedAgo(doc.addedAt)].filter(Boolean).join(' · ')
     : doc.kind === 'pdf'
@@ -126,22 +128,22 @@ export function ShelfItem({ doc, wide = false }: { doc: PapyrusDocument; wide?: 
       <button
         className="cursor-pointer text-left block w-full active:scale-[0.97] transition"
         onClick={() => openDocument(doc.id)}
-        aria-label={`Read ${doc.title}`}
+        aria-label={`Read ${title}`}
       >
         <SmartBookCover doc={doc} wide={wide} />
       </button>
       {fresh && <span className="shelf-new" aria-label="Unread" />}
       <div className="shelf-actions">
-        <button aria-pressed={loved} aria-label={`Favourite ${doc.title}`} onClick={() => toggleFavourite(doc.id)}>
+        <button aria-pressed={loved} aria-label={`Favourite ${title}`} onClick={() => toggleFavourite(doc.id)}>
           <Heart size={16} fill={loved ? '#ff4768' : 'none'} color={loved ? '#ff4768' : 'white'} />
         </button>
-        <button aria-label={`Organise ${doc.title}`} onClick={() => open({ item: doc.id })}>
+        <button aria-label={`Organise ${title}`} onClick={() => open({ item: doc.id })}>
           <Ellipsis size={17} />
         </button>
       </div>
       <div className="original-caption">
         <div className={`font-display font-semibold leading-snug mt-2 ${wide ? 'text-[14.5px]' : 'text-[13.5px]'} line-clamp-2`}>
-          {doc.title}
+          {title}
         </div>
         <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--dim)' }}>
           {meta}
@@ -320,7 +322,7 @@ export function CollectionsSheet() {
               )}
               <div className="shelf-group">
                 {documents
-                  .filter((d) => (d.title + ' ' + d.author).toLowerCase().includes(query.toLowerCase()))
+                  .filter((d) => [d.title, libraryTitle(d), d.author].join(' ').toLowerCase().includes(query.toLowerCase()))
                   .map((d) => (
                     <button
                       key={d.id}
@@ -332,7 +334,7 @@ export function CollectionsSheet() {
                         <SmartBookCover doc={d} compact />
                       </span>
                       <span className="flex-1 min-w-0">
-                        <b className="block truncate">{d.title}</b>
+                        <b className="block truncate">{libraryTitle(d)}</b>
                         <small className="block truncate">{d.author}</small>
                       </span>
                       {draft.items.includes(d.id) ? (
@@ -370,7 +372,7 @@ export function CollectionsSheet() {
                     <SmartBookCover doc={item} compact />
                   </span>
                   <div className="min-w-0">
-                    <strong className="text-sm block truncate">{item.title}</strong>
+                    <strong className="text-sm block truncate">{libraryTitle(item)}</strong>
                     <small className="block truncate">{item.author}</small>
                   </div>
                 </div>

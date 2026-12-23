@@ -1,0 +1,80 @@
+.voice-options,
+.voice-options fieldset,
+.listen-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.voice-options label,
+.listen-panel label {
+  font-size: 12px;
+  font-weight: 600;
+}
+.voice-options :is(input, select),
+.listen-panel select,
+.voice-options button,
+.listen-panel button,
+.listen-mini button {
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  color: inherit;
+  padding: 10px;
+  min-height: 42px;
+  border-radius: 13px;
+  cursor: pointer;
+  font-weight: 550;
+  font-size: 13px;
+  max-width: 100%;
+}
+.voice-options :is(input, select),
+.listen-panel select {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+}
+.voice-options :is(input, select):focus,
+.listen-panel select:focus {
+  font-size: 16px;
+}
+.voice-options option,
+.listen-panel option {
+  background: Canvas;
+  color: CanvasText;
+}
+.voice-options p,
+.listen-panel p {
+  font-size: 12px;
+  opacity: 0.83;
+}
+.voice-options :disabled:not(fieldset),
+.listen-panel :disabled:not(fieldset) {
+  opacity: 0.55;
+  cursor: default;
+}
+.listen-panel .primary,
+.listen-mini .primary {
+  background: var(--voice-accent);
+  color: var(--voice-ink);
+}
+.listen-panel input[type='range'] {
+  width: 100%;
+  accent-color: var(--voice-accent);
+}
+.listen-panel {
+  overflow: auto;
+  overscroll-behavior: contain;
+  max-height: min(84dvh, 760px);
+  padding-bottom: max(20px, env(safe-area-inset-bottom));
+}
+.listen-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+.listen-mini {
+  bottom: max(12px, env(safe-area-inset-bottom));
+  box-shadow: 0 4px 30px #0003;
+}

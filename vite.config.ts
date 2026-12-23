@@ -6,6 +6,7 @@ import { VitePWA } from 'vite-plugin-pwa';
 // Relative base ('./') ensures the PWA works identically on GitHub Pages
 // regardless of repo name (e.g., https://ckeyp8.github.io/papyrus/ or custom domain).
 export default defineConfig({
+  worker: { format: 'es' },
   base: './',
   plugins: [
     react(),

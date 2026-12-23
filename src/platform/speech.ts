@@ -1,10 +1,4 @@
-/**
- * Papyrus Speech Engine (Platform Adapter)
- * Phase 1: Native iOS / Browser SpeechSynthesis with automatic preference for Apple Enhanced/Premium voices
- *          + Screen Wake Lock while listening.
- * Phase 2: Ready to plug in On-Device Neural Voices (Kokoro-82M via kokoro-js / sherpa-onnx in Expo)
- *          using the exact same start/pause/resume/stop interface.
- */
+/** Browser system speech. Downloadable recordings use a separate media element. */
 
 export interface SpeechCallbacks {
   onParagraphChange: (index: number) => void;
@@ -17,6 +11,7 @@ class PapyrusSpeechEngine {
   private currentIdx = 0;
   private rate = 1.0;
   private preferredVoiceURI = '';
+  private language = 'en';
   private playing = false;
   private callbacks: SpeechCallbacks | null = null;
   private wakeLock: WakeLockSentinel | null = null;
@@ -39,14 +34,10 @@ class PapyrusSpeechEngine {
     });
   }
 
-  private pickBestVoice(): SpeechSynthesisVoice | null {
-    const voices = this.getAvailableVoices();
-    if (voices.length === 0) return null;
-    if (this.preferredVoiceURI) {
-      const exact = voices.find((v) => v.voiceURI === this.preferredVoiceURI);
-      if (exact) return exact;
-    }
-    return voices[0];
+  pickBestVoice(language = this.language, preferred = this.preferredVoiceURI): SpeechSynthesisVoice | null {
+    const voices = this.getAvailableVoices().filter((v) => v.lang.toLowerCase().split(/[-_]/)[0] === language);
+    return voices.find((v) => v.voiceURI === preferred)
+      || (language === 'zh' && voices.find((v) => /zh[-_]CN/i.test(v.lang))) || voices[0] || null;
   }
 
   private async requestWakeLock() {
@@ -71,13 +62,15 @@ class PapyrusSpeechEngine {
     startIdx: number,
     rate: number,
     preferredVoiceURI: string,
-    callbacks: SpeechCallbacks
+    callbacks: SpeechCallbacks,
+    language = 'en'
   ) {
     this.stop();
     this.queue = paragraphs;
     this.currentIdx = Math.max(0, Math.min(paragraphs.length - 1, startIdx));
     this.rate = rate;
     this.preferredVoiceURI = preferredVoiceURI;
+    this.language = language;
     this.callbacks = callbacks;
     this.playing = true;
     this.callbacks.onStateChange(true);
@@ -110,6 +103,7 @@ class PapyrusSpeechEngine {
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
     const voice = this.pickBestVoice();
+    utter.lang = voice?.lang || (this.language === 'zh' ? 'zh-CN' : this.language);
     if (voice) utter.voice = voice;
     utter.rate = this.rate;
 

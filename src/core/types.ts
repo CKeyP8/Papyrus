@@ -227,6 +227,10 @@ export interface ReaderSettings {
   // Audio settings
   speechRate: number;
   preferredVoiceURI: string;
+  narrator?: import('./narration').Engine;
+  voiceLanguage?: import('./narration').Language;
+  narrationVoices?: Record<string, string>;
+  openRouterSpeechKey?: string;
   // Extraction settings
   workerUrl: string;
   // AI
